@@ -24,6 +24,37 @@ class TestThemeSettings(unittest.TestCase):
             T.save_theme_mode("neon", settings_path=cfg)
             self.assertEqual(T.load_theme_mode(settings_path=cfg), "dark")
 
+    def test_load_and_save_zoom_scale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            self.assertEqual(T.load_zoom_scale(settings_path=cfg), 1.0)
+
+            T.save_zoom_scale(1.25, settings_path=cfg)
+            self.assertEqual(T.load_zoom_scale(settings_path=cfg), 1.25)
+
+            # Clamping bounds
+            T.save_zoom_scale(3.0, settings_path=cfg)
+            self.assertEqual(T.load_zoom_scale(settings_path=cfg), T.ZOOM_MAX)
+
+            T.save_zoom_scale(0.1, settings_path=cfg)
+            self.assertEqual(T.load_zoom_scale(settings_path=cfg), T.ZOOM_MIN)
+
+            # Theme setting is preserved alongside zoom
+            T.save_theme_mode("light", settings_path=cfg)
+            self.assertEqual(T.load_theme_mode(settings_path=cfg), "light")
+            self.assertEqual(T.load_zoom_scale(settings_path=cfg), T.ZOOM_MIN)
+
+    def test_load_and_save_sort_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            self.assertEqual(T.load_sort_mode(settings_path=cfg), "name_asc")
+
+            T.save_sort_mode("mtime_desc", settings_path=cfg)
+            self.assertEqual(T.load_sort_mode(settings_path=cfg), "mtime_desc")
+
+            T.save_sort_mode("invalid_mode", settings_path=cfg)
+            self.assertEqual(T.load_sort_mode(settings_path=cfg), "name_asc")
+
     def test_color_tokens_are_light_dark_tuples(self):
         size_tokens = {"BTN_CORNER", "BTN_HEIGHT", "BTN_HEIGHT_SM"}
         color_attrs = [

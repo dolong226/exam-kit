@@ -11,10 +11,32 @@ from pathlib import Path
 import re
 import shutil
 import sys
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 SUPPORTED_EXTENSIONS = {".md", ".markdown", ".yaml", ".yml"}
 _INVALID_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+VALID_SORT_MODES = (
+    "name_asc",
+    "name_desc",
+    "mtime_desc",
+    "mtime_asc",
+    "count_desc",
+    "count_asc",
+)
+
+
+def natural_sort_key(name: str) -> Tuple[Tuple[int, object], ...]:
+    """Khóa sắp xếp tự nhiên (VD: 'Chương 2' đứng trước 'Chương 10')."""
+    parts = re.split(r"(\d+)", name.strip().lower())
+    key: List[Tuple[int, object]] = []
+    for part in parts:
+        if not part:
+            continue
+        if part.isdigit():
+            key.append((0, int(part)))
+        else:
+            key.append((1, part))
+    return tuple(key)
 
 
 @dataclass
@@ -105,7 +127,46 @@ def _deduplicate_path(target_dir: Path, filename: str) -> Path:
         idx += 1
 
 
-def scan_workspace(root: Path) -> List[WorkspaceNode]:
+def _safe_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def sort_workspace_nodes(nodes: List[WorkspaceNode], sort_by: str = "name_asc") -> List[WorkspaceNode]:
+    """Sắp xếp cây WorkspaceNode (luôn giữ thư mục trước, file sau)."""
+    mode = sort_by if sort_by in VALID_SORT_MODES else "name_asc"
+    dirs = [n for n in nodes if n.is_dir]
+    files = [n for n in nodes if not n.is_dir]
+
+    for d in dirs:
+        if d.children:
+            d.children = sort_workspace_nodes(d.children, sort_by=mode)
+
+    if mode == "name_desc":
+        dirs.sort(key=lambda n: natural_sort_key(n.name), reverse=True)
+        files.sort(key=lambda n: natural_sort_key(n.name), reverse=True)
+    elif mode == "mtime_desc":
+        dirs.sort(key=lambda n: (_safe_mtime(n.path), n.name.lower()), reverse=True)
+        files.sort(key=lambda n: (_safe_mtime(n.path), n.name.lower()), reverse=True)
+    elif mode == "mtime_asc":
+        dirs.sort(key=lambda n: (_safe_mtime(n.path), natural_sort_key(n.name)))
+        files.sort(key=lambda n: (_safe_mtime(n.path), natural_sort_key(n.name)))
+    elif mode == "count_desc":
+        dirs.sort(key=lambda n: (-n.file_count, natural_sort_key(n.name)))
+        files.sort(key=lambda n: natural_sort_key(n.name))
+    elif mode == "count_asc":
+        dirs.sort(key=lambda n: (n.file_count, natural_sort_key(n.name)))
+        files.sort(key=lambda n: natural_sort_key(n.name))
+    else:  # name_asc
+        dirs.sort(key=lambda n: natural_sort_key(n.name))
+        files.sort(key=lambda n: natural_sort_key(n.name))
+
+    return dirs + files
+
+
+def scan_workspace(root: Path, sort_by: str = "name_asc") -> List[WorkspaceNode]:
     """Quét đệ quy thư mục gốc và trả về cây nút (thư mục trước, file sau)."""
     resolved_root = root.resolve()
     if not resolved_root.exists():
@@ -127,8 +188,8 @@ def scan_workspace(root: Path) -> List[WorkspaceNode]:
             elif is_supported_exam_file(entry, root=resolved_root):
                 files.append(entry)
 
-        dirs.sort(key=lambda p: p.name.lower())
-        files.sort(key=lambda p: p.name.lower())
+        dirs.sort(key=lambda p: natural_sort_key(p.name))
+        files.sort(key=lambda p: natural_sort_key(p.name))
 
         nodes: List[WorkspaceNode] = []
         total_files = 0
@@ -161,7 +222,7 @@ def scan_workspace(root: Path) -> List[WorkspaceNode]:
         return nodes, total_files
 
     top_nodes, _ = _scan_dir(resolved_root, 0)
-    return top_nodes
+    return sort_workspace_nodes(top_nodes, sort_by=sort_by)
 
 
 def list_all_folders(root: Path) -> List[Path]:

@@ -12,6 +12,7 @@ from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import (
     detect_mode_from_path,
     parse_markdown_text,
+    parse_multiple_testbanks,
     parse_testbank,
 )
 from studykit.core.quiz_engine import QuizSession
@@ -19,6 +20,25 @@ from . import theme as T
 from .home_view import HomeView, QuizStartRequest
 from .quiz_view import QuizView
 from .result_view import ResultView
+from .widgets import refresh_all_auto_wraps
+
+
+def _install_ctrl_wheel_scroll_guard() -> None:
+    """Không cuộn CTkScrollableFrame khi đang giữ phím Ctrl (để Ctrl+lăn chuột chỉ zoom)."""
+    orig = getattr(ctk.CTkScrollableFrame, "_mouse_wheel_all", None)
+    if orig is None or getattr(orig, "_ctrl_guard_installed", False):
+        return
+
+    def _guarded_mouse_wheel_all(self, event):
+        if getattr(event, "state", 0) & 0x0004:
+            return
+        return orig(self, event)
+
+    _guarded_mouse_wheel_all._ctrl_guard_installed = True
+    ctk.CTkScrollableFrame._mouse_wheel_all = _guarded_mouse_wheel_all
+
+
+_install_ctrl_wheel_scroll_guard()
 
 
 def _resolve_app_icon() -> Optional[Path]:
@@ -64,11 +84,17 @@ class ExamKitApp(ctk.CTk):
 
         self._workspace_root: Optional[Path] = workspace_root
         self._last_request: Optional[QuizStartRequest] = None
+        self._zoom_scale: float = T.load_zoom_scale()
+        self._zoom_toast: Optional[ctk.CTkLabel] = None
+        self._zoom_toast_after_id: Optional[str] = None
+
+        T.init_zoom_fonts(self._zoom_scale)
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
 
         self._current_view: Optional[ctk.CTkFrame] = None
+        self._bind_zoom_shortcuts()
         self._show_home(initial_file=initial_file)
 
     # ── Theme Switching ──────────────────────────────────────────────────────
@@ -87,6 +113,80 @@ class ExamKitApp(ctk.CTk):
         next_mode = "light" if self._theme_mode == "dark" else "dark"
         self.set_theme_mode(next_mode)
         return next_mode
+
+    # ── Zoom (Ctrl + / -, Ctrl + lăn chuột, Ctrl + 0) ────────────────────────
+
+    def _bind_zoom_shortcuts(self) -> None:
+        for seq in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
+            self.bind_all(seq, lambda _e: self.zoom_in(), add="+")
+        for seq in ("<Control-minus>", "<Control-underscore>", "<Control-KP_Subtract>"):
+            self.bind_all(seq, lambda _e: self.zoom_out(), add="+")
+        for seq in ("<Control-0>", "<Control-KP_0>"):
+            self.bind_all(seq, lambda _e: self.reset_zoom(), add="+")
+        self.bind_all("<Control-MouseWheel>", self._on_ctrl_mouse_wheel, add="+")
+        self.bind_all("<Control-Button-4>", lambda _e: self.zoom_in(), add="+")
+        self.bind_all("<Control-Button-5>", lambda _e: self.zoom_out(), add="+")
+
+    def _on_ctrl_mouse_wheel(self, event) -> str:
+        delta = getattr(event, "delta", 0)
+        if delta > 0:
+            self.zoom_in()
+        elif delta < 0:
+            self.zoom_out()
+        return "break"
+
+    def get_zoom_scale(self) -> float:
+        return self._zoom_scale
+
+    def set_zoom_scale(self, scale: float, persist: bool = True) -> float:
+        normalized = T.clamp_zoom_scale(scale)
+        changed = abs(normalized - self._zoom_scale) >= 1e-6
+        self._zoom_scale = normalized
+        if persist:
+            T.save_zoom_scale(normalized)
+        if changed:
+            T.apply_zoom_fonts(normalized)
+            self.after_idle(refresh_all_auto_wraps)
+        self._show_zoom_toast()
+        return normalized
+
+    def zoom_in(self) -> float:
+        return self.set_zoom_scale(self._zoom_scale + T.ZOOM_STEP)
+
+    def zoom_out(self) -> float:
+        return self.set_zoom_scale(self._zoom_scale - T.ZOOM_STEP)
+
+    def reset_zoom(self) -> float:
+        return self.set_zoom_scale(1.0)
+
+    def _show_zoom_toast(self) -> None:
+        pct = int(round(self._zoom_scale * 100))
+        if self._zoom_toast is None or not self._zoom_toast.winfo_exists():
+            self._zoom_toast = ctk.CTkLabel(
+                self,
+                text="",
+                font=T.FONT_SMALL_BOLD,
+                fg_color=T.BG_CARD,
+                text_color=T.TEXT_PRIMARY,
+                corner_radius=8,
+                padx=12,
+                pady=6,
+            )
+        self._zoom_toast.configure(text=f"  🔍  {pct}%  ")
+        self._zoom_toast.place(relx=0.985, rely=0.96, anchor="se")
+        self._zoom_toast.lift()
+
+        if self._zoom_toast_after_id is not None:
+            try:
+                self.after_cancel(self._zoom_toast_after_id)
+            except Exception:
+                pass
+        self._zoom_toast_after_id = self.after(1300, self._hide_zoom_toast)
+
+    def _hide_zoom_toast(self) -> None:
+        self._zoom_toast_after_id = None
+        if self._zoom_toast is not None and self._zoom_toast.winfo_exists():
+            self._zoom_toast.place_forget()
 
     # ── Navigation ───────────────────────────────────────────────────────────
 
@@ -116,6 +216,15 @@ class ExamKitApp(ctk.CTk):
             if request.raw_markdown is not None:
                 testbank = parse_markdown_text(
                     request.raw_markdown,
+                    title=request.title,
+                    shuffle=request.shuffle,
+                    shuffle_choices=request.shuffle_choices,
+                    mode=request.mode,
+                    max_questions=request.max_questions,
+                )
+            elif request.file_paths and len(request.file_paths) > 1:
+                testbank = parse_multiple_testbanks(
+                    request.file_paths,
                     title=request.title,
                     shuffle=request.shuffle,
                     shuffle_choices=request.shuffle_choices,
@@ -157,7 +266,11 @@ class ExamKitApp(ctk.CTk):
                 )
                 return
 
-        config = QuizConfig(mode=quiz_mode, show_explanation_immediately=False)
+        config = QuizConfig(
+            mode=quiz_mode,
+            show_explanation_immediately=not request.exam_mode,
+            exam_mode=request.exam_mode,
+        )
         session = QuizSession(testbank, config)
 
         if not session.questions:
@@ -178,7 +291,12 @@ class ExamKitApp(ctk.CTk):
         self._current_view = view
 
     def _back_to_home(self):
-        last_file = self._last_request.file_path if self._last_request else None
+        last_file = None
+        if self._last_request is not None:
+            if self._last_request.file_path is not None:
+                last_file = self._last_request.file_path
+            elif self._last_request.file_paths:
+                last_file = self._last_request.file_paths[0]
         self._show_home(initial_file=last_file if last_file and last_file.is_file() else None)
 
     def _show_result(self, session: QuizSession):

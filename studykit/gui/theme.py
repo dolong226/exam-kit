@@ -10,6 +10,95 @@ from typing import Optional
 
 THEME_SETTINGS_PATH = Path.home() / ".exam-kit" / "settings.json"
 VALID_THEMES = ("dark", "light")
+VALID_SORT_MODES = (
+    "name_asc",
+    "name_desc",
+    "mtime_desc",
+    "mtime_asc",
+    "count_desc",
+    "count_asc",
+)
+ZOOM_MIN = 0.7
+ZOOM_MAX = 1.6
+ZOOM_STEP = 0.1
+
+
+def load_sort_mode(settings_path: Optional[Path] = None) -> str:
+    """Đọc kiểu sắp xếp thư mục/file đã lưu (mặc định 'name_asc')."""
+    path = settings_path or THEME_SETTINGS_PATH
+    if not path.is_file():
+        return "name_asc"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        mode = str(data.get("sort_by", "name_asc")).strip().lower()
+        return mode if mode in VALID_SORT_MODES else "name_asc"
+    except Exception:
+        return "name_asc"
+
+
+def save_sort_mode(mode: str, settings_path: Optional[Path] = None) -> str:
+    """Lưu kiểu sắp xếp thư mục/file ra file cấu hình."""
+    normalized = mode.strip().lower()
+    if normalized not in VALID_SORT_MODES:
+        normalized = "name_asc"
+    path = settings_path or THEME_SETTINGS_PATH
+    try:
+        existing = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except Exception:
+                existing = {}
+        existing["sort_by"] = normalized
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return normalized
+
+
+def clamp_zoom_scale(scale: float) -> float:
+    """Giới hạn mức zoom trong [ZOOM_MIN, ZOOM_MAX] và làm tròn 2 chữ số."""
+    try:
+        val = float(scale)
+    except (TypeError, ValueError):
+        return 1.0
+    return round(max(ZOOM_MIN, min(ZOOM_MAX, val)), 2)
+
+
+def load_zoom_scale(settings_path: Optional[Path] = None) -> float:
+    """Đọc mức zoom đã lưu (mặc định 1.0)."""
+    path = settings_path or THEME_SETTINGS_PATH
+    if not path.is_file():
+        return 1.0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return clamp_zoom_scale(data.get("zoom", 1.0))
+    except Exception:
+        return 1.0
+
+
+def save_zoom_scale(scale: float, settings_path: Optional[Path] = None) -> float:
+    """Lưu mức zoom vào file cấu hình."""
+    normalized = clamp_zoom_scale(scale)
+    path = settings_path or THEME_SETTINGS_PATH
+    try:
+        existing = {}
+        if path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = raw
+            except Exception:
+                existing = {}
+        existing["zoom"] = normalized
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    return normalized
 
 
 def load_theme_mode(settings_path: Optional[Path] = None) -> str:
@@ -130,6 +219,24 @@ BORDER_ERROR = ("#e94560", "#e94560")
 # ── Font ─────────────────────────────────────────────────────────────────────
 FONT_FAMILY = "Segoe UI"
 
+_BASE_FONT_SPECS = {
+    "FONT_TITLE": (FONT_FAMILY, 20, "bold"),
+    "FONT_SUBTITLE": (FONT_FAMILY, 13, "normal"),
+    "FONT_HEADING": (FONT_FAMILY, 16, "bold"),
+    "FONT_BODY": (FONT_FAMILY, 14, "normal"),
+    "FONT_BODY_BOLD": (FONT_FAMILY, 14, "bold"),
+    "FONT_SMALL": (FONT_FAMILY, 12, "normal"),
+    "FONT_SMALL_BOLD": (FONT_FAMILY, 12, "bold"),
+    "FONT_CAPTION": (FONT_FAMILY, 11, "normal"),
+    "FONT_CAPTION_BOLD": (FONT_FAMILY, 11, "bold"),
+    "FONT_TINY": (FONT_FAMILY, 10, "normal"),
+    "FONT_TINY_BOLD": (FONT_FAMILY, 10, "bold"),
+    "FONT_CHOICE": (FONT_FAMILY, 14, "normal"),
+    "FONT_MENU": (FONT_FAMILY, 16, "normal"),
+    "FONT_MONO": ("Consolas", 13, "normal"),
+    "FONT_SCORE": (FONT_FAMILY, 36, "bold"),
+}
+
 FONT_TITLE = (FONT_FAMILY, 20, "bold")
 FONT_SUBTITLE = (FONT_FAMILY, 13)
 FONT_HEADING = (FONT_FAMILY, 16, "bold")
@@ -137,8 +244,44 @@ FONT_BODY = (FONT_FAMILY, 14)
 FONT_BODY_BOLD = (FONT_FAMILY, 14, "bold")
 FONT_SMALL = (FONT_FAMILY, 12)
 FONT_SMALL_BOLD = (FONT_FAMILY, 12, "bold")
+FONT_CAPTION = (FONT_FAMILY, 11)
+FONT_CAPTION_BOLD = (FONT_FAMILY, 11, "bold")
+FONT_TINY = (FONT_FAMILY, 10)
+FONT_TINY_BOLD = (FONT_FAMILY, 10, "bold")
 FONT_CHOICE = (FONT_FAMILY, 14)
+FONT_MENU = (FONT_FAMILY, 16)
 FONT_MONO = ("Consolas", 13)
+FONT_SCORE = (FONT_FAMILY, 36, "bold")
+
+_ACTIVE_ZOOM_FONTS = {}
+
+
+def init_zoom_fonts(scale: float = 1.0) -> None:
+    """Khởi tạo các đối tượng CTkFont gắn với Tk root hiện tại để hỗ trợ zoom mượt."""
+    import customtkinter as ctk
+
+    clamped = clamp_zoom_scale(scale)
+    _ACTIVE_ZOOM_FONTS.clear()
+    g = globals()
+    for name, (family, base_size, weight) in _BASE_FONT_SPECS.items():
+        scaled_size = max(8, round(base_size * clamped))
+        font_obj = ctk.CTkFont(family=family, size=scaled_size, weight=weight)
+        _ACTIVE_ZOOM_FONTS[name] = (font_obj, base_size)
+        g[name] = font_obj
+
+
+def apply_zoom_fonts(scale: float) -> float:
+    """Cập nhật kích thước toàn bộ CTkFont theo mức zoom mà không làm vỡ layout."""
+    clamped = clamp_zoom_scale(scale)
+    if not _ACTIVE_ZOOM_FONTS:
+        init_zoom_fonts(clamped)
+        return clamped
+    for font_obj, base_size in _ACTIVE_ZOOM_FONTS.values():
+        try:
+            font_obj.configure(size=max(8, round(base_size * clamped)))
+        except Exception:
+            pass
+    return clamped
 
 # ── Kích thước ───────────────────────────────────────────────────────────────
 WINDOW_WIDTH = 900

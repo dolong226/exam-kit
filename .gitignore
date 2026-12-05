@@ -22,16 +22,11 @@ htmlcov/
 .vscode/
 .idea/
 
-# Quiz Output (File xuất ra các câu sai)
-outputs/
-*.wrong.json
-*.wrong.md
-
 # OS generated files
 .DS_Store
 Thumbs.db
 
-# PyInstaller build artifacts & executables
-
-dist/
+# Testbank data inside dist
+dist/testbank/
+dist/testbanks/
 

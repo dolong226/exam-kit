@@ -112,6 +112,52 @@ def parse_testbank(
     )
 
 
+def parse_multiple_testbanks(
+    file_paths: List[Union[str, Path]],
+    title: Optional[str] = None,
+    shuffle: bool = False,
+    shuffle_choices: bool = False,
+    mode: Optional[QuizMode] = None,
+    max_questions: Optional[int] = MAX_QUESTIONS,
+) -> TestBank:
+    """Đọc và gộp nhiều file testbank thành một TestBank duy nhất với ID câu hỏi không trùng lặp."""
+    if not file_paths:
+        raise ValueError("Chưa chọn bộ đề nào.")
+
+    merged_questions: List[Question] = []
+    titles: List[str] = []
+
+    for idx, fp in enumerate(file_paths, start=1):
+        tb = parse_testbank(
+            fp,
+            shuffle=False,
+            shuffle_choices=False,
+            mode=None,
+            max_questions=None,
+        )
+        titles.append(tb.title)
+        for q_idx, q in enumerate(tb.questions, start=1):
+            merged_questions.append(
+                q.model_copy(update={"id": f"b{idx}_{q_idx}_{q.id}"})
+            )
+
+    merged_title = title or (
+        titles[0] if len(titles) == 1 else f"Tổng hợp {len(file_paths)} bộ đề"
+    )
+    merged = TestBank(
+        title=merged_title,
+        description=", ".join(titles),
+        questions=merged_questions,
+    )
+    return _finalize_testbank(
+        merged,
+        shuffle=shuffle,
+        shuffle_choices=shuffle_choices,
+        mode=mode,
+        max_questions=max_questions,
+    )
+
+
 def parse_markdown_text(
     text: str,
     title: str = "Đề Markdown",

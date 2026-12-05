@@ -5,7 +5,6 @@ from typing import Optional
 from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import parse_testbank
 from studykit.core.quiz_engine import QuizSession
-from studykit.core.reporter import export_wrong_answers
 from studykit.cli import display
 
 # Khởi tạo Typer App
@@ -91,25 +90,21 @@ def run(
 
     # 6. Đóng gói kết quả tổng quát
     result = session.get_result()
-    report_file_path = None
 
-    # 7. Nếu có câu sai, tự động trích xuất ghi ra file báo cáo dạng Markdown (.md)
-    if result.wrong_responses:
-        # Đặt tên file theo định dạng: tên_file_gốc.wrong.md nằm trong thư mục outputs/
-        output_dir = Path("outputs")
-        output_file_name = f"{file_path.stem}.wrong.md"
-        report_file_path = output_dir / output_file_name
-        
-        # Điều hướng sang module reporter để ghi tệp
-        export_wrong_answers(result, report_file_path)
-
-    # 8. Render kết quả màn hình cuối cùng
-    # Chuẩn hóa lại toàn bộ text đáp án đúng sang dạng chữ cái A,B,C để in kết quả cuối
+    # 7. Chuẩn hóa chữ cái A,B,C cho trắc nghiệm trước khi hiển thị
     if quiz_mode == QuizMode.MULTIPLE_CHOICE:
         for resp in result.wrong_responses:
-            resp.correct_answer = display.CHOICE_LETTERS[int(resp.correct_answer)]
-            
-    display.display_final_result(result, report_path=str(report_file_path) if report_file_path else None)
+            try:
+                resp.user_answer = display.CHOICE_LETTERS[int(resp.user_answer)]
+            except (ValueError, IndexError):
+                pass
+            try:
+                resp.correct_answer = display.CHOICE_LETTERS[int(resp.correct_answer)]
+            except (ValueError, IndexError):
+                pass
+
+    # 8. Render kết quả màn hình cuối cùng
+    display.display_final_result(result, report_path=None)
 
 
 if __name__ == "__main__":

@@ -51,6 +51,10 @@ class QuizConfig(BaseModel):
         default=False, 
         description="True: Hiện ngay đáp án/giải thích sau khi chọn. False: Đợi làm xong hết mới hiện"
     )
+    exam_mode: bool = Field(
+        default=False,
+        description="True: Chế độ kiểm tra (không hiện đáp án/điểm trong lúc làm, nộp bài mới chấm)"
+    )
 
 
 class UserResponse(BaseModel):

@@ -114,6 +114,45 @@ class TestWorkspace(unittest.TestCase):
             with self.assertRaises(ValueError):
                 delete_entry(outside, root=root)
 
+    def test_scan_workspace_sort_modes(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+
+            d2 = create_folder(root, "Chương 2", root=root)
+            d10 = create_folder(root, "Chương 10", root=root)
+            d1 = create_folder(root, "Chương 1", root=root)
+            save_markdown_to_folder(d1, "a.md", "# A", root=root)
+            save_markdown_to_folder(d1, "b.md", "# B", root=root)
+            save_markdown_to_folder(d10, "c.md", "# C", root=root)
+
+            f2 = save_markdown_to_folder(root, "bai_2.md", "# B2", root=root)
+            f10 = save_markdown_to_folder(root, "bai_10.md", "# B10", root=root)
+
+            # Set explicit mtimes for deterministic mtime sort check
+            os.utime(d1, (1000, 1000))
+            os.utime(d2, (3000, 3000))
+            os.utime(d10, (2000, 2000))
+            os.utime(f2, (1000, 1000))
+            os.utime(f10, (2000, 2000))
+
+            # Natural name ascending: Chương 1, Chương 2, Chương 10; bai_2, bai_10
+            asc_names = [n.name for n in scan_workspace(root, sort_by="name_asc")]
+            self.assertEqual(asc_names, ["Chương 1", "Chương 2", "Chương 10", "bai_2.md", "bai_10.md"])
+
+            # Natural name descending (still folders first, files after)
+            desc_names = [n.name for n in scan_workspace(root, sort_by="name_desc")]
+            self.assertEqual(desc_names, ["Chương 10", "Chương 2", "Chương 1", "bai_10.md", "bai_2.md"])
+
+            # Most recent first
+            mtime_desc = [n.name for n in scan_workspace(root, sort_by="mtime_desc")]
+            self.assertEqual(mtime_desc, ["Chương 2", "Chương 10", "Chương 1", "bai_10.md", "bai_2.md"])
+
+            # Most items first
+            count_desc = [n.name for n in scan_workspace(root, sort_by="count_desc")]
+            self.assertEqual(count_desc[:3], ["Chương 1", "Chương 10", "Chương 2"])
+
 
 if __name__ == "__main__":
     unittest.main()

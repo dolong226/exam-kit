@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 from .models import TestBank, QuizConfig, Question, UserResponse, QuizResult, QuizMode
 
 
@@ -21,31 +21,38 @@ class QuizSession:
             return self.questions[self.current_index]
         return None
 
-    def submit_answer(self, user_answer: Union[int, str]) -> UserResponse:
+    def submit_answer(self, user_answer: Union[int, str, None]) -> UserResponse:
         """Nộp câu trả lời cho câu hỏi hiện tại, chấm điểm và chuyển sang câu kế tiếp."""
         if self.current_index >= len(self.questions):
             raise IndexError("Đã hết câu hỏi trong phiên làm bài này.")
 
         current_q = self.questions[self.current_index]
         is_correct = False
+        unanswered = user_answer is None or (isinstance(user_answer, str) and not user_answer.strip())
 
         # --- Logic Chấm Điểm ---
-        if current_q.type == QuizMode.MULTIPLE_CHOICE:
+        if unanswered:
+            user_answer_str = "(Chưa trả lời)"
+            is_correct = False
+        elif current_q.type == QuizMode.MULTIPLE_CHOICE:
             # So sánh index số nguyên của trắc nghiệm (A=0, B=1, C=2...)
             is_correct = int(user_answer) == int(current_q.correct_answer)
-            
+            user_answer_str = str(user_answer)
         elif current_q.type == QuizMode.ESSAY:
             # Tự luận đơn giản: Chuẩn hóa chuỗi (bỏ khoảng trống thừa, viết thường) để so sánh thô
             # Phần này sẽ tích hợp Agent/LLM ở các phiên bản sau
             clean_user = str(user_answer).strip().lower()
             clean_correct = str(current_q.correct_answer).strip().lower()
             is_correct = clean_user == clean_correct
+            user_answer_str = str(user_answer).strip()
+        else:
+            user_answer_str = str(user_answer)
 
         # Lưu lại phản hồi của người dùng cho câu hỏi này
         response = UserResponse(
             question_id=current_q.id,
             question_content=current_q.content,
-            user_answer=str(user_answer),
+            user_answer=user_answer_str,
             correct_answer=str(current_q.correct_answer),
             is_correct=is_correct,
             explanation=current_q.explanation
@@ -54,6 +61,14 @@ class QuizSession:
         self.responses.append(response)
         self.current_index += 1  # Tịnh tiến sang câu hỏi tiếp theo
         return response
+
+    def submit_exam(self, answers: Dict[int, Union[int, str, None]]) -> QuizResult:
+        """Chấm toàn bộ câu hỏi của bài kiểm tra theo map {question_index: answer}."""
+        self.current_index = 0
+        self.responses = []
+        for idx in range(len(self.questions)):
+            self.submit_answer(answers.get(idx))
+        return self.get_result()
 
     def get_result(self) -> QuizResult:
         """Tính toán kết quả tổng thể sau khi hoàn thành lượt làm bài."""

@@ -14,6 +14,7 @@ Tính năng:
 
 from dataclasses import dataclass
 from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -34,12 +35,24 @@ from studykit.core.workspace import (
     import_files_to_folder,
     list_all_folders,
     move_entry,
+    natural_sort_key,
     rename_entry,
     save_markdown_to_folder,
     scan_workspace,
+    sort_workspace_nodes,
 )
 from . import theme as T
-from .widgets import AppButton
+from .widgets import AppButton, Divider, bind_auto_wrap
+
+_SORT_OPTIONS = {
+    "Tên (A → Z)": "name_asc",
+    "Tên (Z → A)": "name_desc",
+    "Mới nhất": "mtime_desc",
+    "Cũ nhất": "mtime_asc",
+    "Nhiều mục nhất": "count_desc",
+    "Ít mục nhất": "count_asc",
+}
+_SORT_KEY_TO_LABEL = {v: k for k, v in _SORT_OPTIONS.items()}
 
 _LIMIT_CHOICES = {
     "Tất cả": None,
@@ -48,44 +61,64 @@ _LIMIT_CHOICES = {
     "30 câu": 30,
     "50 câu": 50,
 }
+_CUSTOM_LIMIT_LABEL = "Tùy chỉnh"
 
-SAMPLE_MC_MARKDOWN = """# Đề Trắc Nghiệm Mẫu
 
-**Câu 1.** Giao thức nào đảm bảo truyền dữ liệu tin cậy ở tầng giao vận?
+def parse_question_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[int], Optional[str]]:
+    """
+    Parse số lượng câu hỏi người dùng nhập ở chế độ Tùy chỉnh.
+    Trả về (max_questions, error_message).
+    """
+    raw = raw_text.strip()
+    if not raw:
+        if allow_empty:
+            return None, None
+        return None, "Vui lòng nhập số lượng câu (>= 1)."
+    if raw.lower() in {"tất cả", "tat ca", "all"}:
+        return None, None
+    if not raw.isdigit():
+        return None, "Vui lòng nhập số nguyên dương (>= 1)."
+    val = int(raw)
+    if val <= 0:
+        return None, "Số lượng câu phải lớn hơn hoặc bằng 1."
+    return val, None
 
-A. UDP
-B. TCP
-C. IP
-D. ICMP
+SAMPLE_MC_MARKDOWN = """# <Tên bộ đề trắc nghiệm>
 
-**Đáp án: B**
-*Giải thích: TCP cung cấp cơ chế bắt tay 3 bước, đánh số thứ tự gói tin và truyền lại khi mất gói.*
+**Câu 1.** <Nội dung câu hỏi 1>
+
+A. <Phương án A>
+B. <Phương án B>
+C. <Phương án C>
+D. <Phương án D>
+
+**Đáp án: A**
+*Giải thích: <Giải thích đáp án (tùy chọn)>*
 
 ---
 
-**Câu 2.** Cổng (port) mặc định của giao thức HTTPS là gì?
+**Câu 2.** <Nội dung câu hỏi 2>
 
-A. 21
-B. 53
-C. 80
-D. 443
+A. <Phương án A>
+B. <Phương án B>
+C. <Phương án C>
+D. <Phương án D>
 
-**Đáp án: D**
-*Giải thích: HTTP dùng port 80, còn HTTPS (HTTP over TLS) dùng port 443.*
+**Đáp án: B**
+*Giải thích: <Giải thích đáp án (tùy chọn)>*
 """
 
-SAMPLE_ESSAY_MARKDOWN = """# Đề Tự Luận Mẫu
+SAMPLE_ESSAY_MARKDOWN = """# <Tên bộ đề tự luận>
 
-## Câu 1. So sánh ngắn gọn giữa giao thức TCP và UDP.
+## Câu 1. <Nội dung câu hỏi tự luận 1>
 
-TCP là giao thức hướng kết nối, đảm bảo truyền tin cậy và đúng thứ tự nhưng có độ trễ cao hơn.
-UDP là giao thức không kết nối, tốc độ nhanh, độ trễ thấp nhưng không đảm bảo gói tin đến đích.
+<Đáp án mẫu / các ý chính cần trình bày>
 
-*Giải thích: Cần nêu rõ tính hướng kết nối, độ tin cậy và đánh đổi về tốc độ.*
+*Giải thích: <Ghi chú hoặc tiêu chí chấm (tùy chọn)>*
 
-## Câu 2. Hệ thống DNS có vai trò gì trên Internet?
+## Câu 2. <Nội dung câu hỏi tự luận 2>
 
-DNS (Domain Name System) phân giải tên miền dễ đọc (như example.com) thành địa chỉ IP để máy tính có thể định tuyến và kết nối tới máy chủ đích.
+<Đáp án mẫu / các ý chính cần trình bày>
 """
 
 
@@ -94,12 +127,14 @@ class QuizStartRequest:
     """Thông tin cấu hình để bắt đầu một phiên làm bài."""
 
     file_path: Optional[Path] = None
+    file_paths: Optional[List[Path]] = None
     raw_markdown: Optional[str] = None
     title: str = "Đề Markdown"
     mode: Optional[QuizMode] = None
     shuffle: bool = False
     shuffle_choices: bool = False
-    max_questions: Optional[int] = MAX_QUESTIONS
+    max_questions: Optional[int] = None
+    exam_mode: bool = False
 
 
 def _path_key(p: Path) -> str:
@@ -147,18 +182,25 @@ class HomeView(ctk.CTkFrame):
         self._folder_rows: Dict[str, ctk.CTkFrame] = {}
         self._file_rows: Dict[str, ctk.CTkFrame] = {}
         self._search_var = ctk.StringVar(value="")
+        self._sort_mode: str = T.load_sort_mode()
 
         # Cache metadata file theo (mtime_ns, size) để duyệt thư mục mượt mà
         self._info_cache: Dict[str, Tuple[int, int, Optional[TestBankInfo], Optional[str]]] = {}
 
         # Trạng thái đề đang chọn
         self._selected_file: Optional[Path] = None
+        self._checked_files: Dict[str, Path] = {}
+        self._file_check_vars: Dict[str, ctk.BooleanVar] = {}
         self._pasted_markdown: Optional[str] = None
         self._pasted_title: str = "Đề dán trực tiếp"
         self._selected_info: Optional[TestBankInfo] = None
         self._selected_error: Optional[str] = None
+        self._context_menu: Optional[ctk.CTkToplevel] = None
+        self._context_menu_items: List[str] = []
+        self._outside_click_bindings: List[Tuple[str, str]] = []
 
         self._build_ui()
+        self.bind("<Destroy>", lambda e: self._close_context_menu() if e.widget is self else None, add="+")
 
         # Xử lý file khởi tạo (từ dòng lệnh / quay lại từ QuizView)
         if initial_file is not None and initial_file.is_file():
@@ -183,16 +225,15 @@ class HomeView(ctk.CTkFrame):
         self._build_footer()
 
     def _build_header(self):
-        header = ctk.CTkFrame(self, fg_color=T.BG_HEADER, corner_radius=0, height=58)
+        header = ctk.CTkFrame(self, fg_color=T.BG_HEADER, corner_radius=0)
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(2, weight=1)
-        header.grid_propagate(False)
 
         # Brand
         ctk.CTkLabel(
             header, text="●",
-            font=(T.FONT_FAMILY, 13), text_color=T.BTN_PRIMARY,
-        ).grid(row=0, column=0, padx=(20, 8), pady=16)
+            font=T.FONT_SUBTITLE, text_color=T.BTN_PRIMARY,
+        ).grid(row=0, column=0, padx=(20, 8), pady=14)
 
         ctk.CTkLabel(
             header, text="Exam Kit",
@@ -308,7 +349,7 @@ class HomeView(ctk.CTkFrame):
         # ── Toolbar hành động ──
         toolbar = ctk.CTkFrame(panel, fg_color=T.BG_TOOLBAR, corner_radius=0, height=54)
         toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(4, weight=1)
+        toolbar.columnconfigure(2, weight=1)
 
         AppButton(
             toolbar,
@@ -330,43 +371,30 @@ class HomeView(ctk.CTkFrame):
             font=T.FONT_SMALL_BOLD,
         ).grid(row=0, column=1, padx=(0, 8), pady=10)
 
-        AppButton(
-            toolbar,
-            text="📋  Dán MD",
-            command=self._open_paste_dialog,
-            style="secondary",
-            width=102,
-            height=34,
-            font=T.FONT_SMALL_BOLD,
-        ).grid(row=0, column=2, padx=(0, 8), pady=10)
-
-        AppButton(
-            toolbar,
-            text="✨  File mẫu",
-            command=self._create_sample_in_current_folder,
-            style="neutral",
-            width=96,
-            height=34,
-            font=T.FONT_SMALL,
-        ).grid(row=0, column=3, padx=(0, 8), pady=10)
-
-        # Nút tiện ích bên phải toolbar
+        # Sắp xếp & làm mới bên phải toolbar
         right_tools = ctk.CTkFrame(toolbar, fg_color="transparent")
-        right_tools.grid(row=0, column=5, padx=(0, 14), pady=10, sticky="e")
+        right_tools.grid(row=0, column=3, padx=(0, 14), pady=10, sticky="e")
 
-        self._up_btn = ctk.CTkButton(
-            right_tools,
-            text="⬆  Lên",
-            command=self._go_up_folder,
-            fg_color="transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_SECONDARY,
-            font=T.FONT_SMALL_BOLD,
-            width=66,
-            height=28,
-            corner_radius=6,
+        self._sort_var = ctk.StringVar(
+            value=_SORT_KEY_TO_LABEL.get(self._sort_mode, "Tên (A → Z)")
         )
-        self._up_btn.grid(row=0, column=0, padx=(0, 4))
+        self._sort_menu = ctk.CTkOptionMenu(
+            right_tools,
+            variable=self._sort_var,
+            values=list(_SORT_OPTIONS.keys()),
+            command=self._on_sort_change,
+            fg_color=T.BG_CARD,
+            button_color=T.BTN_NEUTRAL,
+            button_hover_color=T.BG_HOVER,
+            dropdown_fg_color=T.BG_SECONDARY,
+            dropdown_hover_color=T.BG_HOVER,
+            text_color=T.TEXT_PRIMARY,
+            dropdown_text_color=T.TEXT_PRIMARY,
+            font=T.FONT_CAPTION,
+            width=142,
+            height=30,
+        )
+        self._sort_menu.pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             right_tools,
@@ -379,12 +407,11 @@ class HomeView(ctk.CTkFrame):
             width=30,
             height=28,
             corner_radius=6,
-        ).grid(row=0, column=1)
+        ).pack(side="left")
 
         # ── Thanh Breadcrumb vị trí thư mục đang chọn ──
-        self._breadcrumb_bar = ctk.CTkFrame(panel, fg_color=T.BG_BREADCRUMB, corner_radius=0, height=34)
+        self._breadcrumb_bar = ctk.CTkFrame(panel, fg_color=T.BG_BREADCRUMB, corner_radius=0)
         self._breadcrumb_bar.grid(row=1, column=0, sticky="ew")
-        self._breadcrumb_bar.grid_propagate(False)
 
         # ── Banner trạng thái đặc biệt (file ngoài workspace / dán trực tiếp) ──
         self._banner_frame = ctk.CTkFrame(
@@ -437,66 +464,98 @@ class HomeView(ctk.CTkFrame):
         panel = ctk.CTkFrame(parent, fg_color=T.BG_PRIMARY, corner_radius=0)
         panel.grid(row=0, column=1, sticky="nsew")
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(10, weight=1)
+        panel.rowconfigure(1, weight=1)
 
         ctk.CTkLabel(
             panel, text="CẤU HÌNH",
-            font=(T.FONT_FAMILY, 11, "bold"),
+            font=T.FONT_CAPTION_BOLD,
             text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=16, pady=(20, 12), sticky="w")
+        ).grid(row=0, column=0, padx=16, pady=(16, 6), sticky="w")
+
+        config_scroll = ctk.CTkScrollableFrame(
+            panel,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=T.BG_SCROLLBAR,
+            scrollbar_button_hover_color=T.BTN_PRIMARY,
+        )
+        config_scroll.grid(row=1, column=0, sticky="nsew")
+        config_scroll.columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            panel, text="BÀI ĐANG CHỌN",
-            font=(T.FONT_FAMILY, 10, "bold"),
+            config_scroll, text="BÀI ĐANG CHỌN",
+            font=T.FONT_TINY_BOLD,
             text_color=T.TEXT_MUTED,
-        ).grid(row=1, column=0, padx=16, pady=(0, 6), sticky="w")
+        ).grid(row=0, column=0, padx=16, pady=(4, 6), sticky="w")
 
         # Card bài đang chọn
         self._selected_card = ctk.CTkFrame(
-            panel, fg_color=T.BG_CARD, corner_radius=10,
+            config_scroll, fg_color=T.BG_CARD, corner_radius=10,
             border_width=1, border_color=T.BORDER_SUBTLE,
         )
-        self._selected_card.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 14))
+        self._selected_card.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
         self._selected_card.columnconfigure(0, weight=1)
 
         self._selected_title_lbl = ctk.CTkLabel(
             self._selected_card, text="— Chưa chọn đề —",
             font=T.FONT_BODY_BOLD, text_color=T.TEXT_MUTED,
-            wraplength=225, justify="left", anchor="w",
+            wraplength=180, justify="left", anchor="w",
         )
-        self._selected_title_lbl.grid(row=0, column=0, padx=12, pady=(12, 2), sticky="w")
+        self._selected_title_lbl.grid(row=0, column=0, padx=12, pady=(12, 2), sticky="ew")
+        bind_auto_wrap(self._selected_card, self._selected_title_lbl, horizontal_margin=32)
 
         self._selected_sub_lbl = ctk.CTkLabel(
             self._selected_card, text="Chọn 1 file .md trong Explorer để bắt đầu",
             font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
-            wraplength=225, justify="left", anchor="w",
+            wraplength=180, justify="left", anchor="w",
         )
-        self._selected_sub_lbl.grid(row=1, column=0, padx=12, pady=(0, 8), sticky="w")
+        self._selected_sub_lbl.grid(row=1, column=0, padx=12, pady=(0, 8), sticky="ew")
+        bind_auto_wrap(self._selected_card, self._selected_sub_lbl, horizontal_margin=32)
+
+        chip_row = ctk.CTkFrame(self._selected_card, fg_color="transparent")
+        chip_row.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="ew")
+        chip_row.columnconfigure(0, weight=1)
 
         self._mode_chip = ctk.CTkLabel(
-            self._selected_card, text="",
-            font=(T.FONT_FAMILY, 10, "bold"),
+            chip_row, text="",
+            font=T.FONT_TINY_BOLD,
             text_color=T.BTN_PRIMARY_TEXT,
             fg_color="transparent", corner_radius=4,
         )
-        self._mode_chip.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="w")
+        self._mode_chip.grid(row=0, column=0, sticky="w")
+
+        self._clear_multi_btn = ctk.CTkButton(
+            chip_row,
+            text="✕ Bỏ chọn",
+            command=self._clear_checked_files,
+            fg_color="transparent",
+            hover_color=T.BG_HOVER,
+            text_color=T.TEXT_ERROR,
+            font=T.FONT_CAPTION,
+            width=72,
+            height=22,
+            corner_radius=5,
+        )
+        self._clear_multi_btn.grid(row=0, column=1, sticky="e")
+        self._clear_multi_btn.grid_remove()
 
         self._error_lbl = ctk.CTkLabel(
             self._selected_card, text="",
             font=T.FONT_SMALL, text_color=T.TEXT_ERROR,
-            wraplength=225, justify="left", anchor="w",
+            wraplength=180, justify="left", anchor="w",
         )
-        self._error_lbl.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="w")
+        self._error_lbl.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="ew")
+        bind_auto_wrap(self._selected_card, self._error_lbl, horizontal_margin=32)
         self._error_lbl.grid_remove()
 
         # Chọn chế độ (khi đề hỗn hợp)
-        self._mode_picker_frame = ctk.CTkFrame(panel, fg_color="transparent")
-        self._mode_picker_frame.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 12))
+        self._mode_picker_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
+        self._mode_picker_frame.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 12))
         self._mode_picker_frame.columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
             self._mode_picker_frame, text="CHẾ ĐỘ LÀM BÀI",
-            font=(T.FONT_FAMILY, 10, "bold"),
+            font=T.FONT_TINY_BOLD,
             text_color=T.TEXT_MUTED,
         ).grid(row=0, column=0, pady=(0, 6), sticky="w")
 
@@ -518,14 +577,14 @@ class HomeView(ctk.CTkFrame):
 
         # ── TÙY CHỌN ──
         ctk.CTkLabel(
-            panel, text="TÙY CHỌN",
-            font=(T.FONT_FAMILY, 10, "bold"),
+            config_scroll, text="TÙY CHỌN",
+            font=T.FONT_TINY_BOLD,
             text_color=T.TEXT_MUTED,
-        ).grid(row=4, column=0, padx=16, pady=(0, 8), sticky="w")
+        ).grid(row=3, column=0, padx=16, pady=(0, 8), sticky="w")
 
         self._shuffle_var = ctk.BooleanVar(value=False)
         ctk.CTkSwitch(
-            panel,
+            config_scroll,
             text="Xáo trộn câu hỏi",
             variable=self._shuffle_var,
             font=T.FONT_BODY,
@@ -534,11 +593,11 @@ class HomeView(ctk.CTkFrame):
             progress_color=T.BTN_PRIMARY,
             button_color=("#ffffff", "#ffffff"),
             button_hover_color=("#f0f0f0", "#dddddd"),
-        ).grid(row=5, column=0, padx=16, pady=(0, 10), sticky="w")
+        ).grid(row=4, column=0, padx=16, pady=(0, 10), sticky="w")
 
         self._shuffle_choices_var = ctk.BooleanVar(value=False)
         self._shuffle_choices_switch = ctk.CTkSwitch(
-            panel,
+            config_scroll,
             text="Xáo trộn đáp án",
             variable=self._shuffle_choices_var,
             font=T.FONT_BODY,
@@ -548,10 +607,10 @@ class HomeView(ctk.CTkFrame):
             button_color=("#ffffff", "#ffffff"),
             button_hover_color=("#f0f0f0", "#dddddd"),
         )
-        self._shuffle_choices_switch.grid(row=6, column=0, padx=16, pady=(0, 14), sticky="w")
+        self._shuffle_choices_switch.grid(row=5, column=0, padx=16, pady=(0, 14), sticky="w")
 
-        limit_row = ctk.CTkFrame(panel, fg_color="transparent")
-        limit_row.grid(row=7, column=0, sticky="ew", padx=16, pady=(0, 12))
+        limit_row = ctk.CTkFrame(config_scroll, fg_color="transparent")
+        limit_row.grid(row=6, column=0, sticky="ew", padx=16, pady=(0, 4))
         limit_row.columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
@@ -563,7 +622,8 @@ class HomeView(ctk.CTkFrame):
         self._limit_menu = ctk.CTkOptionMenu(
             limit_row,
             variable=self._limit_var,
-            values=list(_LIMIT_CHOICES.keys()),
+            values=[*list(_LIMIT_CHOICES.keys()), _CUSTOM_LIMIT_LABEL],
+            command=self._on_limit_menu_change,
             fg_color=T.BG_CARD,
             button_color=T.BTN_NEUTRAL,
             button_hover_color=T.BG_HOVER,
@@ -572,15 +632,102 @@ class HomeView(ctk.CTkFrame):
             text_color=T.TEXT_PRIMARY,
             dropdown_text_color=T.TEXT_PRIMARY,
             font=T.FONT_SMALL,
-            width=110,
+            width=116,
             height=30,
         )
         self._limit_menu.grid(row=0, column=1, sticky="e")
 
-        # Spacer
-        ctk.CTkFrame(panel, fg_color="transparent", height=1).grid(row=10, column=0)
+        # Ô nhập tự do khi chọn "Tùy chỉnh"
+        self._custom_limit_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
+        self._custom_limit_frame.grid(row=7, column=0, sticky="ew", padx=16, pady=(2, 4))
+        self._custom_limit_frame.columnconfigure(1, weight=1)
 
-        # Nút Bắt đầu
+        ctk.CTkLabel(
+            self._custom_limit_frame, text="Nhập số câu:",
+            font=T.FONT_CAPTION, text_color=T.TEXT_MUTED,
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        custom_wrap = ctk.CTkFrame(self._custom_limit_frame, fg_color="transparent")
+        custom_wrap.grid(row=0, column=1, sticky="e")
+
+        self._custom_limit_var = ctk.StringVar(value="")
+        self._custom_limit_entry = ctk.CTkEntry(
+            custom_wrap,
+            textvariable=self._custom_limit_var,
+            placeholder_text="VD: 15",
+            placeholder_text_color=T.TEXT_PLACEHOLDER,
+            fg_color=T.BG_INPUT,
+            border_color=T.BORDER_DEFAULT,
+            text_color=T.TEXT_PRIMARY,
+            font=T.FONT_SMALL_BOLD,
+            width=74,
+            height=30,
+            justify="center",
+        )
+        self._custom_limit_entry.pack(side="left")
+        self._custom_limit_var.trace_add("write", lambda *_: self._on_limit_text_change())
+
+        self._limit_total_lbl = ctk.CTkLabel(
+            custom_wrap,
+            text="",
+            font=T.FONT_SMALL,
+            text_color=T.TEXT_MUTED,
+        )
+        self._limit_total_lbl.pack(side="left", padx=(6, 0))
+        self._custom_limit_frame.grid_remove()
+
+        self._limit_err_lbl = ctk.CTkLabel(
+            config_scroll,
+            text="",
+            font=T.FONT_CAPTION,
+            text_color=T.TEXT_ERROR,
+            wraplength=180,
+            justify="left",
+            anchor="w",
+        )
+        self._limit_err_lbl.grid(row=8, column=0, padx=16, pady=(0, 6), sticky="ew")
+        bind_auto_wrap(config_scroll, self._limit_err_lbl, horizontal_margin=40)
+        self._limit_err_lbl.grid_remove()
+
+        # ── HÌNH THỨC LÀM BÀI (Ôn tập / Kiểm tra) ──
+        exam_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
+        exam_frame.grid(row=9, column=0, sticky="ew", padx=16, pady=(6, 10))
+        exam_frame.columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            exam_frame, text="HÌNH THỨC",
+            font=T.FONT_TINY_BOLD,
+            text_color=T.TEXT_MUTED,
+        ).grid(row=0, column=0, pady=(0, 6), sticky="w")
+
+        self._exam_mode_seg = ctk.CTkSegmentedButton(
+            exam_frame,
+            values=["Ôn tập", "Kiểm tra"],
+            command=self._on_exam_mode_change,
+            fg_color=T.BG_CARD,
+            selected_color=T.BTN_PRIMARY,
+            selected_hover_color=T.BTN_PRIMARY_HOVER,
+            unselected_color=T.BG_CARD,
+            unselected_hover_color=T.BG_HOVER,
+            text_color=T.TEXT_PRIMARY,
+            font=T.FONT_SMALL_BOLD,
+        )
+        self._exam_mode_seg.set("Ôn tập")
+        self._exam_mode_seg.grid(row=1, column=0, sticky="ew")
+
+        self._exam_mode_hint = ctk.CTkLabel(
+            exam_frame,
+            text="Hiện đáp án và giải thích ngay sau mỗi câu.",
+            font=T.FONT_CAPTION,
+            text_color=T.TEXT_MUTED,
+            wraplength=180,
+            justify="left",
+            anchor="w",
+        )
+        self._exam_mode_hint.grid(row=2, column=0, pady=(6, 0), sticky="ew")
+        bind_auto_wrap(exam_frame, self._exam_mode_hint, horizontal_margin=8)
+
+        # Nút Bắt đầu (luôn ghim ở đáy panel phải)
         self._start_btn = ctk.CTkButton(
             panel,
             text="▶  Bắt đầu",
@@ -590,12 +737,12 @@ class HomeView(ctk.CTkFrame):
             hover_color=T.BTN_DISABLED,
             text_color=T.BTN_DISABLED_TEXT,
             corner_radius=10,
-            height=50,
+            height=48,
             border_width=1,
             border_color=T.BTN_DISABLED_BORDER,
             state="disabled",
         )
-        self._start_btn.grid(row=11, column=0, padx=12, pady=16, sticky="ew")
+        self._start_btn.grid(row=2, column=0, padx=12, pady=(8, 14), sticky="ew")
 
     def _build_footer(self):
         footer = ctk.CTkFrame(self, fg_color=T.BG_HEADER, corner_radius=0, height=30)
@@ -607,7 +754,7 @@ class HomeView(ctk.CTkFrame):
         ).pack(side="left", padx=16, pady=6)
         ctk.CTkLabel(
             footer,
-            text="Double-click thư mục để mở · Double-click file .md để làm đề ngay",
+            text="Tick nhiều ô (hoặc Ctrl+Click) để gộp bộ đề · Chuột phải để thao tác · Double-click để làm ngay",
             font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
         ).pack(side="right", padx=16, pady=6)
 
@@ -641,20 +788,36 @@ class HomeView(ctk.CTkFrame):
         if self._selected_file and self._selected_file.is_file():
             self._inspect_and_apply_file(self._selected_file)
 
+    def _on_sort_change(self, label: str):
+        self._sort_mode = _SORT_OPTIONS.get(label, "name_asc")
+        T.save_sort_mode(self._sort_mode)
+        self._tree_nodes = sort_workspace_nodes(self._tree_nodes, sort_by=self._sort_mode)
+        self._render_tree()
+
+    def _sort_display_nodes(self, nodes: List[WorkspaceNode]) -> List[WorkspaceNode]:
+        sorted_nodes = sort_workspace_nodes(nodes, sort_by=self._sort_mode)
+        if self._sort_mode not in ("count_desc", "count_asc"):
+            return sorted_nodes
+
+        dirs = [n for n in sorted_nodes if n.is_dir]
+        files = [n for n in sorted_nodes if not n.is_dir]
+
+        def _file_q_count(node: WorkspaceNode) -> int:
+            info, _err = self._get_cached_info(node.path)
+            return info.total_count if info is not None else -1
+
+        if self._sort_mode == "count_desc":
+            files.sort(key=lambda n: (-_file_q_count(n), natural_sort_key(n.name)))
+        else:
+            files.sort(key=lambda n: (_file_q_count(n), natural_sort_key(n.name)))
+        return dirs + files
+
     def _refresh_tree(self):
         if not self._current_folder.exists() or not _is_inside(self._current_folder, self._workspace_root):
             self._current_folder = self._workspace_root
-        self._tree_nodes = scan_workspace(self._workspace_root)
-        self._update_up_button_state()
+        self._tree_nodes = scan_workspace(self._workspace_root, sort_by=self._sort_mode)
         self._render_breadcrumb()
         self._render_tree()
-
-    def _update_up_button_state(self):
-        at_root = self._current_folder.resolve() == self._workspace_root
-        if at_root:
-            self._up_btn.configure(state="disabled", text_color=T.BTN_DISABLED_TEXT)
-        else:
-            self._up_btn.configure(state="normal", text_color=T.TEXT_PRIMARY)
 
     def _render_breadcrumb(self):
         for w in self._breadcrumb_bar.winfo_children():
@@ -663,7 +826,7 @@ class HomeView(ctk.CTkFrame):
         ctk.CTkLabel(
             self._breadcrumb_bar,
             text="Vị trí:",
-            font=(T.FONT_FAMILY, 11),
+            font=T.FONT_CAPTION,
             text_color=T.TEXT_MUTED,
         ).pack(side="left", padx=(14, 6), pady=4)
 
@@ -712,6 +875,21 @@ class HomeView(ctk.CTkFrame):
                     corner_radius=5,
                 ).pack(side="left", pady=4)
 
+        self._select_all_btn = ctk.CTkButton(
+            self._breadcrumb_bar,
+            text="☑ Chọn tất cả",
+            command=self._toggle_select_all_visible,
+            fg_color="transparent",
+            hover_color=T.BG_HOVER,
+            text_color=T.TEXT_SECONDARY,
+            font=T.FONT_CAPTION,
+            height=24,
+            width=96,
+            corner_radius=5,
+        )
+        self._select_all_btn.pack(side="right", padx=(6, 12), pady=4)
+        self._sync_select_all_button()
+
     def _open_folder(self, folder: Path):
         target = folder.resolve()
         if not target.is_dir() or not _is_inside(target, self._workspace_root):
@@ -721,7 +899,6 @@ class HomeView(ctk.CTkFrame):
         if self._search_var.get().strip():
             self._search_var.set("")
             return
-        self._update_up_button_state()
         self._render_breadcrumb()
         self._render_tree()
 
@@ -773,14 +950,15 @@ class HomeView(ctk.CTkFrame):
             w.destroy()
         self._folder_rows = {}
         self._file_rows = {}
+        self._file_check_vars = {}
 
         query = self._search_var.get().strip()
         if query:
             self._clear_search_btn.grid()
-            nodes = self._search_flat_nodes(self._tree_nodes, query)
+            nodes = self._sort_display_nodes(self._search_flat_nodes(self._tree_nodes, query))
         else:
             self._clear_search_btn.grid_remove()
-            nodes = self._get_current_folder_nodes()
+            nodes = self._sort_display_nodes(self._get_current_folder_nodes())
 
         if not nodes:
             at_root = self._current_folder.resolve() == self._workspace_root
@@ -829,6 +1007,7 @@ class HomeView(ctk.CTkFrame):
                 self._render_folder_row(node, show_location=is_search)
             else:
                 self._render_file_row(node, show_location=is_search)
+        self._sync_select_all_button()
 
     def _relative_parent_label(self, path: Path) -> str:
         parent = path.parent.resolve()
@@ -859,7 +1038,7 @@ class HomeView(ctk.CTkFrame):
         icon = ctk.CTkLabel(
             row,
             text="📁",
-            font=(T.FONT_FAMILY, 14),
+            font=T.FONT_BODY,
             width=24,
         )
         icon.grid(row=0, column=0, padx=(12, 8), pady=8)
@@ -882,36 +1061,12 @@ class HomeView(ctk.CTkFrame):
         count_lbl = ctk.CTkLabel(
             row,
             text=f" {node.file_count} mục " if node.file_count else " trống ",
-            font=(T.FONT_FAMILY, 10),
+            font=T.FONT_TINY,
             text_color=T.TEXT_SECONDARY,
             fg_color=T.BTN_NEUTRAL,
             corner_radius=4,
         )
-        count_lbl.grid(row=0, column=2, padx=(0, 6), pady=8, sticky="w")
-
-        # Nút thao tác nhanh trên dòng thư mục
-        actions = ctk.CTkFrame(row, fg_color="transparent")
-        actions.grid(row=0, column=3, padx=(4, 8), pady=4, sticky="e")
-
-        self._mini_icon_btn(
-            actions, "+📁", lambda p=node.path: self._open_create_folder_dialog(p),
-            hover=T.BG_HOVER, text_color=("#2d5db5", "#88a8e0"), width=32,
-        ).pack(side="left", padx=1)
-
-        self._mini_icon_btn(
-            actions, "📄+", lambda p=node.path: self._pick_and_import_files(p),
-            hover=T.BTN_CHOICE_CORRECT, text_color=T.TEXT_SUCCESS, width=32,
-        ).pack(side="left", padx=1)
-
-        self._mini_icon_btn(
-            actions, "✏", lambda p=node.path: self._open_rename_dialog(p),
-            hover=T.BG_HOVER, text_color=T.TEXT_SECONDARY, width=26,
-        ).pack(side="left", padx=1)
-
-        self._mini_icon_btn(
-            actions, "🗑", lambda p=node.path: self._confirm_delete(p),
-            hover=T.BTN_CHOICE_WRONG, text_color=T.TEXT_ERROR, width=26,
-        ).pack(side="left", padx=1)
+        count_lbl.grid(row=0, column=2, padx=(0, 12), pady=8, sticky="e")
 
         def _click(e=None, p=node.path):
             self._highlight_folder_row(p)
@@ -919,9 +1074,14 @@ class HomeView(ctk.CTkFrame):
         def _double_click(e=None, p=node.path):
             self._open_folder(p)
 
+        def _right_click(e, p=node.path):
+            self._highlight_folder_row(p)
+            self._show_folder_context_menu(e, p)
+
         for widget in (row, icon, name_lbl, count_lbl):
             widget.bind("<Button-1>", _click)
             widget.bind("<Double-Button-1>", _double_click)
+            widget.bind("<Button-3>", _right_click)
 
     def _highlight_folder_row(self, folder_path: Path):
         self._selected_folder = folder_path.resolve()
@@ -935,10 +1095,15 @@ class HomeView(ctk.CTkFrame):
                 )
 
     def _highlight_file_row(self, file_path: Optional[Path]):
-        target_key = _path_key(file_path) if file_path is not None else ""
+        if self._checked_files:
+            active_keys = set(self._checked_files.keys())
+        elif file_path is not None:
+            active_keys = {_path_key(file_path)}
+        else:
+            active_keys = set()
         for k, row in self._file_rows.items():
             if row.winfo_exists():
-                active = bool(target_key) and (k == target_key)
+                active = k in active_keys
                 row.configure(
                     fg_color=T.BG_ROW_SELECTED if active else T.BG_ROW,
                     border_color=T.BTN_PRIMARY if active else T.BORDER_SUBTLE,
@@ -946,8 +1111,10 @@ class HomeView(ctk.CTkFrame):
 
     def _render_file_row(self, node: WorkspaceNode, show_location: bool = False):
         key = _path_key(node.path)
-        is_selected = (
-            self._pasted_markdown is None
+        is_checked = key in self._checked_files
+        is_selected = is_checked or (
+            not self._checked_files
+            and self._pasted_markdown is None
             and self._selected_file is not None
             and _path_key(self._selected_file) == key
         )
@@ -972,13 +1139,33 @@ class HomeView(ctk.CTkFrame):
         row.columnconfigure(2, weight=1)
         self._file_rows[key] = row
 
+        chk_var = ctk.BooleanVar(value=is_checked)
+        self._file_check_vars[key] = chk_var
+        chk = ctk.CTkCheckBox(
+            row,
+            text="",
+            variable=chk_var,
+            command=lambda p=node.path: self._on_file_checkbox_toggle(p),
+            width=22,
+            height=22,
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=4,
+            border_width=2,
+            fg_color=T.BTN_PRIMARY,
+            hover_color=T.BTN_PRIMARY_HOVER,
+            border_color=T.BORDER_DEFAULT,
+            state="normal" if info is not None else "disabled",
+        )
+        chk.grid(row=0, column=0, padx=(10, 4), pady=8)
+
         icon = ctk.CTkLabel(
             row,
             text="📄",
-            font=(T.FONT_FAMILY, 13),
+            font=T.FONT_SUBTITLE,
             width=24,
         )
-        icon.grid(row=0, column=0, padx=(12, 8), pady=8)
+        icon.grid(row=0, column=1, padx=(0, 8), pady=8)
 
         display_name = node.name
         if show_location:
@@ -993,17 +1180,17 @@ class HomeView(ctk.CTkFrame):
             text_color=T.TEXT_PRIMARY,
             anchor="w",
         )
-        name_lbl.grid(row=0, column=1, columnspan=2, padx=(0, 8), pady=8, sticky="w")
+        name_lbl.grid(row=0, column=2, padx=(0, 8), pady=8, sticky="w")
 
         # Badge số câu + loại đề
         meta_wrap = ctk.CTkFrame(row, fg_color="transparent")
-        meta_wrap.grid(row=0, column=3, padx=(0, 6), pady=6, sticky="e")
+        meta_wrap.grid(row=0, column=3, padx=(0, 12), pady=6, sticky="e")
 
         if meta_text:
             cnt_lbl = ctk.CTkLabel(
                 meta_wrap,
                 text=meta_text,
-                font=(T.FONT_FAMILY, 11),
+                font=T.FONT_CAPTION,
                 text_color=T.TEXT_MUTED,
             )
             cnt_lbl.pack(side="left", padx=(0, 6))
@@ -1013,39 +1200,36 @@ class HomeView(ctk.CTkFrame):
         badge_lbl = ctk.CTkLabel(
             meta_wrap,
             text=f" {short_badge} ",
-            font=(T.FONT_FAMILY, 10, "bold"),
+            font=T.FONT_TINY_BOLD,
             text_color=badge_fg,
             fg_color=badge_bg,
             corner_radius=4,
         )
         badge_lbl.pack(side="left")
 
-        # Nút thao tác nhanh trên dòng file
-        actions = ctk.CTkFrame(row, fg_color="transparent")
-        actions.grid(row=0, column=4, padx=(2, 8), pady=4, sticky="e")
-
-        self._mini_icon_btn(
-            actions, "↗", lambda p=node.path: self._open_move_dialog(p),
-            hover=T.BG_HOVER, text_color=T.TEXT_SECONDARY, width=26,
-        ).pack(side="left", padx=1)
-
-        self._mini_icon_btn(
-            actions, "✏", lambda p=node.path: self._open_rename_dialog(p),
-            hover=T.BG_HOVER, text_color=T.TEXT_SECONDARY, width=26,
-        ).pack(side="left", padx=1)
-
-        self._mini_icon_btn(
-            actions, "🗑", lambda p=node.path: self._confirm_delete(p),
-            hover=T.BTN_CHOICE_WRONG, text_color=T.TEXT_ERROR, width=26,
-        ).pack(side="left", padx=1)
-
         def _click(e=None, p=node.path):
-            self._select_file(p)
+            if e is not None and (getattr(e, "state", 0) & 0x0004):
+                self._toggle_file_checked(p)
+            else:
+                self._checked_files.clear()
+                self._sync_all_checkbox_vars()
+                self._select_file(p)
 
         def _double_click(e=None, p=node.path):
+            self._checked_files.clear()
+            self._sync_all_checkbox_vars()
             self._select_file(p)
             if self._selected_info is not None:
                 self._on_start_click()
+
+        def _right_click(e, p=node.path):
+            if len(self._checked_files) >= 2 and _path_key(p) in self._checked_files:
+                self._show_multi_context_menu(e)
+            else:
+                self._checked_files.clear()
+                self._sync_all_checkbox_vars()
+                self._select_file(p)
+                self._show_file_context_menu(e, p)
 
         clickable = [row, icon, name_lbl, meta_wrap, badge_lbl]
         if cnt_lbl is not None:
@@ -1053,28 +1237,162 @@ class HomeView(ctk.CTkFrame):
         for widget in clickable:
             widget.bind("<Button-1>", _click)
             widget.bind("<Double-Button-1>", _double_click)
+            widget.bind("<Button-3>", _right_click)
 
-    def _mini_icon_btn(
+    def _close_context_menu(self) -> None:
+        top = self.winfo_toplevel()
+        for seq, funcid in self._outside_click_bindings:
+            try:
+                top.unbind(seq, funcid)
+            except Exception:
+                pass
+        self._outside_click_bindings.clear()
+        if self._context_menu is not None:
+            try:
+                if self._context_menu.winfo_exists():
+                    self._context_menu.destroy()
+            except Exception:
+                pass
+            self._context_menu = None
+
+    def _show_popup_menu(
         self,
-        parent,
-        text: str,
-        command: Callable,
-        hover: str,
-        text_color: str,
-        width: int = 26,
-    ) -> ctk.CTkButton:
-        return ctk.CTkButton(
-            parent,
-            text=text,
-            command=command,
-            fg_color="transparent",
-            hover_color=hover,
-            text_color=text_color,
-            font=(T.FONT_FAMILY, 11),
-            width=width,
-            height=24,
-            corner_radius=5,
+        event,
+        entries: List[Optional[Tuple[str, Callable, bool]]],
+    ) -> None:
+        """
+        Hiển thị menu chuột phải tùy biến (CTkToplevel) với cỡ chữ lớn và theme đồng bộ.
+        Mỗi phần tử trong entries là (label, callback, is_danger) hoặc None (đường kẻ phân cách).
+        """
+        self._close_context_menu()
+        self._context_menu_items = []
+
+        menu = ctk.CTkToplevel(self)
+        menu.overrideredirect(True)
+        menu.attributes("-topmost", True)
+        menu.configure(fg_color=T.BG_PRIMARY)
+
+        box = ctk.CTkFrame(
+            menu,
+            fg_color=T.BG_SECONDARY,
+            corner_radius=10,
+            border_width=1,
+            border_color=T.BORDER_DEFAULT,
         )
+        box.pack(fill="both", expand=True)
+
+        for entry in entries:
+            if entry is None:
+                Divider(box, width=10).pack(fill="x", padx=10, pady=4)
+                continue
+            label, callback, is_danger = entry
+            self._context_menu_items.append(label)
+
+            def _run(cb=callback):
+                self._close_context_menu()
+                cb()
+
+            ctk.CTkButton(
+                box,
+                text=f" {label} ",
+                command=_run,
+                anchor="w",
+                font=T.FONT_MENU,
+                fg_color="transparent",
+                hover_color=T.BTN_CHOICE_WRONG if is_danger else T.BG_HOVER,
+                text_color=T.TEXT_ERROR if is_danger else T.TEXT_PRIMARY,
+                height=34,
+                width=10,
+                corner_radius=6,
+            ).pack(fill="x", padx=6, pady=2)
+
+        menu.update_idletasks()
+        req_w = menu.winfo_reqwidth()
+        req_h = menu.winfo_reqheight()
+        scr_w = menu.winfo_screenwidth()
+        scr_h = menu.winfo_screenheight()
+
+        x = min(max(0, event.x_root), max(0, scr_w - req_w - 8))
+        y = min(max(0, event.y_root), max(0, scr_h - req_h - 8))
+        tk.Toplevel.geometry(menu, f"{req_w}x{req_h}+{x}+{y}")
+        menu.focus_force()
+
+        menu.bind("<Escape>", lambda _e: self._close_context_menu())
+
+        def _on_focus_out(_e=None):
+            def _check():
+                if self._context_menu is None or not self._context_menu.winfo_exists():
+                    return
+                focused = self._context_menu.focus_get()
+                if focused is None or focused.winfo_toplevel() != self._context_menu:
+                    self._close_context_menu()
+
+            try:
+                menu.after(20, _check)
+            except Exception:
+                pass
+
+        menu.bind("<FocusOut>", _on_focus_out)
+
+        top = self.winfo_toplevel()
+
+        def _on_outside_click(ev):
+            if self._context_menu is None or not self._context_menu.winfo_exists():
+                return
+            try:
+                if ev.widget.winfo_toplevel() == self._context_menu:
+                    return
+            except Exception:
+                pass
+            self._close_context_menu()
+
+        for seq in ("<Button-1>", "<Button-3>"):
+            fid = top.bind(seq, _on_outside_click, add="+")
+            if fid:
+                self._outside_click_bindings.append((seq, fid))
+
+        self._context_menu = menu
+
+    def _show_folder_context_menu(self, event, folder_path: Path) -> None:
+        entries: List[Optional[Tuple[str, Callable, bool]]] = [
+            ("Mở thư mục", lambda p=folder_path: self._open_folder(p), False),
+            ("Chọn tất cả đề trong thư mục", lambda p=folder_path: self._select_all_in_folder(p), False),
+            None,
+            ("Thư mục con mới", lambda p=folder_path: self._open_create_folder_dialog(p), False),
+            ("Nhập file .md vào đây", lambda p=folder_path: self._pick_and_import_files(p), False),
+            None,
+            ("Đổi tên", lambda p=folder_path: self._open_rename_dialog(p), False),
+            ("🗑  Xóa thư mục", lambda p=folder_path: self._confirm_delete(p), True),
+        ]
+        self._show_popup_menu(event, entries)
+
+    def _show_multi_context_menu(self, event) -> None:
+        cnt = len(self._checked_files)
+        entries: List[Optional[Tuple[str, Callable, bool]]] = []
+        if self._selected_info is not None:
+            entries.extend([
+                (f"Ôn tập ({cnt} bộ đề)", lambda: self._on_start_click(exam_mode_override=False), False),
+                (f"Kiểm tra ({cnt} bộ đề)", lambda: self._on_start_click(exam_mode_override=True), False),
+                None,
+            ])
+        entries.append(("Bỏ chọn tất cả", self._clear_checked_files, False))
+        self._show_popup_menu(event, entries)
+
+    def _show_file_context_menu(self, event, file_path: Path) -> None:
+        entries: List[Optional[Tuple[str, Callable, bool]]] = []
+        if self._selected_info is not None:
+            entries.extend([
+                ("Ôn tập", lambda: self._on_start_click(exam_mode_override=False), False),
+                ("Kiểm tra", lambda: self._on_start_click(exam_mode_override=True), False),
+                None,
+            ])
+        entries.extend([
+            ("Di chuyển", lambda p=file_path: self._open_move_dialog(p), False),
+            ("Đổi tên", lambda p=file_path: self._open_rename_dialog(p), False),
+            None,
+            ("🗑  Xóa file", lambda p=file_path: self._confirm_delete(p), True),
+        ])
+        self._show_popup_menu(event, entries)
 
     # ── Selection Handlers ───────────────────────────────────────────────────
 
@@ -1283,6 +1601,10 @@ class HomeView(ctk.CTkFrame):
 
             dialog.destroy()
             self._info_cache.pop(old_key, None)
+            if old_key in self._checked_files:
+                self._checked_files.pop(old_key, None)
+                if not is_dir:
+                    self._checked_files[_path_key(new_path)] = new_path.resolve()
             if was_current:
                 self._current_folder = new_path
             if was_sel_folder:
@@ -1291,6 +1613,8 @@ class HomeView(ctk.CTkFrame):
                 self._selected_file = new_path
                 self._inspect_and_apply_file(new_path)
             self._refresh_tree()
+            if self._checked_files:
+                self._sync_multi_selection_card()
 
         entry.bind("<Return>", _submit)
         entry.focus()
@@ -1375,10 +1699,15 @@ class HomeView(ctk.CTkFrame):
             new_path = move_entry(entry_path, target_dir, root=self._workspace_root)
             dialog.destroy()
             self._info_cache.pop(old_key, None)
+            if old_key in self._checked_files:
+                self._checked_files.pop(old_key, None)
+                self._checked_files[_path_key(new_path)] = new_path.resolve()
             self._current_folder = target_dir.resolve()
             self._selected_folder = None
             self._refresh_tree()
-            if was_selected:
+            if self._checked_files:
+                self._sync_multi_selection_card()
+            elif was_selected:
                 self._select_file(new_path)
 
         btns = ctk.CTkFrame(dialog, fg_color="transparent")
@@ -1439,6 +1768,12 @@ class HomeView(ctk.CTkFrame):
             dialog.destroy()
 
             self._info_cache.pop(old_key, None)
+            removed_keys = [
+                k for k, p in self._checked_files.items()
+                if k == old_key or (is_dir and _is_inside(p, entry_path))
+            ]
+            for k in removed_keys:
+                self._checked_files.pop(k, None)
             if sel_folder_affected:
                 self._selected_folder = None
             if current_affected:
@@ -1450,6 +1785,11 @@ class HomeView(ctk.CTkFrame):
                 self._reset_selected_card()
                 self._set_start_btn_disabled()
             self._refresh_tree()
+            if self._checked_files:
+                self._sync_multi_selection_card()
+            elif removed_keys and not sel_affected:
+                self._reset_selected_card()
+                self._set_start_btn_disabled()
 
         btns = ctk.CTkFrame(dialog, fg_color="transparent")
         btns.pack()
@@ -1736,6 +2076,178 @@ class HomeView(ctk.CTkFrame):
 
     # ── Config Card Logic ────────────────────────────────────────────────────
 
+    def _visible_valid_file_paths(self) -> List[Path]:
+        query = self._search_var.get().strip()
+        nodes = (
+            self._search_flat_nodes(self._tree_nodes, query)
+            if query
+            else self._get_current_folder_nodes()
+        )
+        valid: List[Path] = []
+        for node in nodes:
+            if not node.is_dir:
+                info, _err = self._get_cached_info(node.path)
+                if info is not None:
+                    valid.append(node.path.resolve())
+        return valid
+
+    def _sync_select_all_button(self):
+        btn = getattr(self, "_select_all_btn", None)
+        if btn is None or not btn.winfo_exists():
+            return
+        valid = self._visible_valid_file_paths()
+        if not valid:
+            btn.configure(text="☑ Chọn tất cả", state="disabled", text_color=T.BTN_DISABLED_TEXT)
+            return
+        all_checked = all(_path_key(p) in self._checked_files for p in valid)
+        btn.configure(
+            text="☐ Bỏ chọn" if all_checked else "☑ Chọn tất cả",
+            state="normal",
+            text_color=T.TEXT_PRIMARY if all_checked else T.TEXT_SECONDARY,
+        )
+
+    def _sync_all_checkbox_vars(self):
+        for k, var in self._file_check_vars.items():
+            want = k in self._checked_files
+            if var.get() != want:
+                var.set(want)
+        self._sync_select_all_button()
+
+    def _on_file_checkbox_toggle(self, fpath: Path):
+        key = _path_key(fpath)
+        var = self._file_check_vars.get(key)
+        want = var.get() if var is not None else (key not in self._checked_files)
+        self._set_file_checked(fpath, want)
+
+    def _toggle_file_checked(self, fpath: Path):
+        key = _path_key(fpath)
+        self._set_file_checked(fpath, key not in self._checked_files)
+
+    def _set_file_checked(self, fpath: Path, checked: bool):
+        resolved = fpath.resolve()
+        key = _path_key(resolved)
+        if checked:
+            info, _err = self._get_cached_info(resolved)
+            if info is None:
+                return
+            self._pasted_markdown = None
+            self._banner_frame.grid_remove()
+            self._checked_files[key] = resolved
+        else:
+            self._checked_files.pop(key, None)
+        self._sync_all_checkbox_vars()
+        self._highlight_file_row(self._selected_file)
+        self._sync_multi_selection_card()
+
+    def _toggle_select_all_visible(self):
+        valid = self._visible_valid_file_paths()
+        if not valid:
+            return
+        all_checked = all(_path_key(p) in self._checked_files for p in valid)
+        if all_checked:
+            for p in valid:
+                self._checked_files.pop(_path_key(p), None)
+        else:
+            self._pasted_markdown = None
+            self._banner_frame.grid_remove()
+            for p in valid:
+                self._checked_files[_path_key(p)] = p
+        self._sync_all_checkbox_vars()
+        self._highlight_file_row(self._selected_file)
+        self._sync_multi_selection_card()
+
+    def _select_all_in_folder(self, folder_path: Path):
+        collected: List[Path] = []
+
+        def _collect(nodes: List[WorkspaceNode]):
+            for n in nodes:
+                if n.is_dir:
+                    _collect(n.children)
+                else:
+                    info, _err = self._get_cached_info(n.path)
+                    if info is not None:
+                        collected.append(n.path.resolve())
+
+        target_key = _path_key(folder_path)
+
+        def _find_folder(nodes: List[WorkspaceNode]) -> Optional[WorkspaceNode]:
+            for n in nodes:
+                if n.is_dir:
+                    if _path_key(n.path) == target_key:
+                        return n
+                    found = _find_folder(n.children)
+                    if found is not None:
+                        return found
+            return None
+
+        folder_node = _find_folder(self._tree_nodes)
+        if folder_node is not None:
+            _collect(folder_node.children)
+
+        if not collected:
+            return
+        self._pasted_markdown = None
+        self._banner_frame.grid_remove()
+        for p in collected:
+            self._checked_files[_path_key(p)] = p
+        self._sync_all_checkbox_vars()
+        self._highlight_file_row(self._selected_file)
+        self._sync_multi_selection_card()
+
+    def _clear_checked_files(self):
+        self._checked_files.clear()
+        self._sync_all_checkbox_vars()
+        self._clear_multi_btn.grid_remove()
+        if self._selected_file is not None and self._selected_file.is_file():
+            self._inspect_and_apply_file(self._selected_file)
+            self._highlight_file_row(self._selected_file)
+        else:
+            self._reset_selected_card()
+            self._set_start_btn_disabled()
+            self._highlight_file_row(None)
+
+    def _sync_multi_selection_card(self):
+        files = [p for p in self._checked_files.values() if p.is_file()]
+        if not files:
+            self._clear_multi_btn.grid_remove()
+            if self._selected_file is not None and self._selected_file.is_file():
+                self._inspect_and_apply_file(self._selected_file)
+            else:
+                self._reset_selected_card()
+                self._set_start_btn_disabled()
+            return
+
+        if len(files) == 1:
+            self._selected_file = files[0]
+            self._inspect_and_apply_file(files[0])
+            self._clear_multi_btn.grid()
+            return
+
+        total_mc = 0
+        total_essay = 0
+        names: List[str] = []
+        for f in files:
+            info, _err = self._get_cached_info(f)
+            if info is not None:
+                total_mc += info.mc_count
+                total_essay += info.essay_count
+                names.append(f.stem)
+
+        preview = ", ".join(names[:2])
+        if len(names) > 2:
+            preview += f" (+{len(names) - 2} bộ)"
+
+        combined = TestBankInfo(
+            title=f"Đã chọn {len(files)} bộ đề",
+            description=preview,
+            mc_count=total_mc,
+            essay_count=total_essay,
+        )
+        self._selected_info = combined
+        self._selected_error = None
+        self._apply_info_to_config_card(combined, source_label=preview or f"{len(files)} file")
+        self._clear_multi_btn.grid()
+
     def _inspect_and_apply_file(self, fpath: Path):
         info, err = self._get_cached_info(fpath)
         if _is_inside(fpath, self._workspace_root):
@@ -1773,10 +2285,9 @@ class HomeView(ctk.CTkFrame):
             text_color=badge_fg,
         )
 
-        if info.total_count > MAX_QUESTIONS:
-            self._limit_var.set("50 câu")
-        else:
-            self._limit_var.set("Tất cả")
+        if not self._checked_files:
+            self._clear_multi_btn.grid_remove()
+        self._refresh_limit_bounds(reset_to_all=True)
 
         self._sync_choice_shuffle_state()
         self._set_start_btn_active()
@@ -1799,11 +2310,62 @@ class HomeView(ctk.CTkFrame):
         self._selected_error = None
         self._mode_picker_frame.grid_remove()
         self._error_lbl.grid_remove()
+        self._clear_multi_btn.grid_remove()
+        self._limit_err_lbl.grid_remove()
+        self._limit_total_lbl.configure(text="")
         self._selected_title_lbl.configure(text="— Chưa chọn đề —", text_color=T.TEXT_MUTED)
         self._selected_sub_lbl.configure(
             text="Chọn 1 file .md trong Explorer để bắt đầu", text_color=T.TEXT_MUTED
         )
         self._mode_chip.configure(text="", fg_color="transparent")
+
+    def _get_available_question_count(self) -> int:
+        if self._selected_info is None:
+            return 0
+        mode = self._get_effective_mode()
+        if mode == QuizMode.MULTIPLE_CHOICE:
+            return self._selected_info.mc_count
+        if mode == QuizMode.ESSAY:
+            return self._selected_info.essay_count
+        return self._selected_info.total_count
+
+    def _refresh_limit_bounds(self, reset_to_all: bool = False):
+        avail = self._get_available_question_count()
+        self._limit_total_lbl.configure(text=f"/ {avail}" if avail > 0 else "")
+        if reset_to_all and self._limit_var.get() != _CUSTOM_LIMIT_LABEL:
+            if avail > MAX_QUESTIONS:
+                self._limit_var.set("50 câu")
+            else:
+                self._limit_var.set("Tất cả")
+            self._custom_limit_frame.grid_remove()
+        self._limit_err_lbl.grid_remove()
+
+    def _on_limit_menu_change(self, value: str):
+        self._limit_err_lbl.grid_remove()
+        if value == _CUSTOM_LIMIT_LABEL:
+            self._custom_limit_frame.grid()
+            self._custom_limit_entry.focus()
+        else:
+            self._custom_limit_frame.grid_remove()
+
+    def _on_limit_text_change(self):
+        if hasattr(self, "_limit_err_lbl"):
+            _val, err = parse_question_limit(self._custom_limit_var.get(), allow_empty=True)
+            if err is None:
+                self._limit_err_lbl.grid_remove()
+
+    def _on_exam_mode_change(self, value: str):
+        is_exam = value == "Kiểm tra"
+        if is_exam:
+            self._exam_mode_hint.configure(
+                text="Ẩn đáp án & điểm, chỉ hiển thị sau khi nộp bài."
+            )
+            self._start_btn.configure(text="📝  Bắt đầu kiểm tra")
+        else:
+            self._exam_mode_hint.configure(
+                text="Hiện đáp án và giải thích ngay sau mỗi câu."
+            )
+            self._start_btn.configure(text="▶  Bắt đầu")
 
     def _get_effective_mode(self) -> Optional[QuizMode]:
         if self._selected_info is None:
@@ -1818,6 +2380,9 @@ class HomeView(ctk.CTkFrame):
 
     def _on_mode_override_change(self, _value: str):
         self._sync_choice_shuffle_state()
+        if not self._checked_files:
+            self._clear_multi_btn.grid_remove()
+        self._refresh_limit_bounds(reset_to_all=True)
 
     def _sync_choice_shuffle_state(self):
         mode = self._get_effective_mode()
@@ -1845,19 +2410,55 @@ class HomeView(ctk.CTkFrame):
             border_color=T.BTN_PRIMARY,
         )
 
-    def _on_start_click(self):
+    def _on_start_click(self, exam_mode_override: Optional[bool] = None):
         if self._selected_info is None:
             return
-        if self._selected_file is None and self._pasted_markdown is None:
+        checked_paths = [p for p in self._checked_files.values() if p.is_file()]
+        if not checked_paths and self._selected_file is None and self._pasted_markdown is None:
             return
 
-        req = QuizStartRequest(
-            file_path=self._selected_file,
-            raw_markdown=self._pasted_markdown,
-            title=self._selected_info.title or self._pasted_title,
-            mode=self._get_effective_mode(),
-            shuffle=self._shuffle_var.get(),
-            shuffle_choices=self._shuffle_choices_var.get(),
-            max_questions=_LIMIT_CHOICES.get(self._limit_var.get(), MAX_QUESTIONS),
+        if self._limit_var.get() == _CUSTOM_LIMIT_LABEL:
+            max_questions, err = parse_question_limit(
+                self._custom_limit_var.get(), allow_empty=False
+            )
+            if err is not None:
+                self._limit_err_lbl.configure(text=err)
+                self._limit_err_lbl.grid()
+                self._custom_limit_entry.focus()
+                return
+        else:
+            max_questions = _LIMIT_CHOICES.get(self._limit_var.get(), MAX_QUESTIONS)
+
+        is_exam_mode = (
+            exam_mode_override
+            if exam_mode_override is not None
+            else (self._exam_mode_seg.get() == "Kiểm tra")
         )
+
+        self._limit_err_lbl.grid_remove()
+        if len(checked_paths) > 1:
+            req = QuizStartRequest(
+                file_path=None,
+                file_paths=checked_paths,
+                raw_markdown=None,
+                title=self._selected_info.title,
+                mode=self._get_effective_mode(),
+                shuffle=self._shuffle_var.get(),
+                shuffle_choices=self._shuffle_choices_var.get(),
+                max_questions=max_questions,
+                exam_mode=is_exam_mode,
+            )
+        else:
+            single_path = checked_paths[0] if checked_paths else self._selected_file
+            req = QuizStartRequest(
+                file_path=single_path,
+                file_paths=[single_path] if single_path is not None else None,
+                raw_markdown=self._pasted_markdown,
+                title=self._selected_info.title or self._pasted_title,
+                mode=self._get_effective_mode(),
+                shuffle=self._shuffle_var.get(),
+                shuffle_choices=self._shuffle_choices_var.get(),
+                max_questions=max_questions,
+                exam_mode=is_exam_mode,
+            )
         self._on_start(req)

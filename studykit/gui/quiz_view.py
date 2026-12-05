@@ -9,7 +9,7 @@ Fixes so với bản cũ:
 """
 
 import customtkinter as ctk
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Union
 
 from studykit.core.models import Question, QuizMode, UserResponse
 from studykit.core.quiz_engine import QuizSession
@@ -17,6 +17,7 @@ from . import theme as T
 from .widgets import (
     AppButton, Card, SectionLabel, BodyLabel,
     ProgressBar, ScoreChip, ExplanationBox, ChoiceButton, Divider,
+    bind_auto_wrap,
 )
 
 CHOICE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"]
@@ -36,6 +37,11 @@ class QuizView(ctk.CTkFrame):
         self._on_back = on_back
 
         self._total = len(session.questions)
+        self._exam_mode = bool(session.config.exam_mode)
+        self._exam_index = 0
+        self._exam_answers: Dict[int, Union[int, str]] = {}
+        self._essay_textbox: Optional[ctk.CTkTextbox] = None
+
         self._current_q: Optional[Question] = None
         self._answered = False
         self._answer_revealed = False
@@ -125,22 +131,39 @@ class QuizView(ctk.CTkFrame):
         btn_frame = ctk.CTkFrame(bar, fg_color="transparent")
         btn_frame.grid(row=1, column=0, columnspan=3, pady=(8, 8))
 
+        self._prev_btn = AppButton(
+            btn_frame, text="← Câu trước",
+            command=self._prev_question,
+            style="secondary", width=135, height=T.BTN_HEIGHT_SM,
+        )
+        self._prev_btn.grid(row=0, column=0, padx=8)
+
         self._reveal_btn = AppButton(
             btn_frame, text="👁  Xem đáp án",
             command=self._reveal_essay_answer,
             style="secondary", width=160, height=T.BTN_HEIGHT_SM,
         )
-        self._reveal_btn.grid(row=0, column=0, padx=8)
+        self._reveal_btn.grid(row=0, column=1, padx=8)
 
         self._next_btn = AppButton(
             btn_frame, text="Tiếp theo →",
             command=self._next_question,
-            style="primary", width=160, height=T.BTN_HEIGHT_SM,
+            style="primary" if not self._exam_mode else "secondary",
+            width=150, height=T.BTN_HEIGHT_SM,
         )
-        self._next_btn.grid(row=0, column=1, padx=8)
+        self._next_btn.grid(row=0, column=2, padx=8)
 
+        self._submit_exam_btn = AppButton(
+            btn_frame, text="🏁  Nộp bài",
+            command=self._confirm_submit_exam,
+            style="primary", width=140, height=T.BTN_HEIGHT_SM,
+        )
+        self._submit_exam_btn.grid(row=0, column=3, padx=8)
+
+        self._prev_btn.grid_remove()
         self._reveal_btn.grid_remove()
         self._next_btn.grid_remove()
+        self._submit_exam_btn.grid_remove()
 
     # ── Render câu hỏi ───────────────────────────────────────────────────────
 
@@ -150,14 +173,57 @@ class QuizView(ctk.CTkFrame):
         self._choice_buttons = []
         self._feedback_frame = None
         self._essay_answer_frame = None
+        self._essay_textbox = None
         self._answered = False
         self._answer_revealed = False
         self._reveal_btn.configure(state="normal")
+        self._prev_btn.grid_remove()
         self._reveal_btn.grid_remove()
         self._next_btn.grid_remove()
+        self._submit_exam_btn.grid_remove()
+
+    def _exam_answered_count(self) -> int:
+        count = 0
+        for i in range(self._total):
+            val = self._exam_answers.get(i)
+            if val is not None and (not isinstance(val, str) or val.strip() != ""):
+                count += 1
+        return count
+
+    def _update_exam_progress(self):
+        answered = self._exam_answered_count()
+        self._score_chip.configure(text=f"  Đã làm: {answered}/{self._total}  ")
+        self._progress_bar.set(answered / self._total if self._total else 0)
 
     def _load_current_question(self):
         self._clear_body()
+
+        if self._exam_mode:
+            if not (0 <= self._exam_index < self._total):
+                self._finish()
+                return
+            q = self._session.questions[self._exam_index]
+            self._current_q = q
+            idx = self._exam_index + 1
+
+            self._progress_label.configure(text=f"Kiểm tra  ·  Câu {idx} / {self._total}")
+            self._update_exam_progress()
+
+            if q.type == QuizMode.MULTIPLE_CHOICE:
+                self._render_mc_question(q)
+            else:
+                self._render_essay_question(q)
+
+            self._prev_btn.configure(state="normal" if self._exam_index > 0 else "disabled")
+            self._next_btn.configure(
+                text="Tiếp theo →",
+                state="normal" if self._exam_index < self._total - 1 else "disabled",
+            )
+            self._prev_btn.grid()
+            self._next_btn.grid()
+            self._submit_exam_btn.grid()
+            return
+
         q = self._session.get_next_question()
         if q is None:
             self._finish()
@@ -190,16 +256,19 @@ class QuizView(ctk.CTkFrame):
         q_card.grid(row=1, column=0, sticky="ew", pady=(0, 16))
         q_card.columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
+        q_lbl = ctk.CTkLabel(
             q_card, text=q.content,
             font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-            wraplength=700, justify="left", anchor="nw",
-        ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+            wraplength=300, justify="left", anchor="w",
+        )
+        q_lbl.grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+        bind_auto_wrap(q_card, q_lbl, horizontal_margin=T.PADDING_INNER * 2 + 12)
 
         choices_frame = ctk.CTkFrame(outer, fg_color="transparent")
         choices_frame.grid(row=2, column=0, sticky="ew")
         choices_frame.columnconfigure(0, weight=1)
 
+        saved_choice = self._exam_answers.get(self._exam_index) if self._exam_mode else None
         for i, choice_text in enumerate(q.choices or []):
             letter = CHOICE_LETTERS[i] if i < len(CHOICE_LETTERS) else str(i)
             btn = ChoiceButton(
@@ -207,6 +276,8 @@ class QuizView(ctk.CTkFrame):
                 command=lambda i=i: self._on_mc_answer(i),
             )
             btn.grid(row=i, column=0, sticky="ew", pady=4)
+            if self._exam_mode and saved_choice is not None and i == saved_choice:
+                btn.set_state("selected")
             self._choice_buttons.append(btn)
 
         # Vùng feedback (ẩn ban đầu, dùng CTkFrame thật để có thể add child sau)
@@ -229,11 +300,41 @@ class QuizView(ctk.CTkFrame):
         q_card.grid(row=1, column=0, sticky="ew", pady=(0, 16))
         q_card.columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
+        q_lbl = ctk.CTkLabel(
             q_card, text=q.content,
             font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-            wraplength=700, justify="left", anchor="nw",
-        ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+            wraplength=300, justify="left", anchor="w",
+        )
+        q_lbl.grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+        bind_auto_wrap(q_card, q_lbl, horizontal_margin=T.PADDING_INNER * 2 + 12)
+
+        if self._exam_mode:
+            ctk.CTkLabel(
+                outer,
+                text="✏️  Nhập câu trả lời của bạn (đáp án mẫu sẽ hiện sau khi nộp bài):",
+                font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, justify="left",
+            ).grid(row=2, column=0, sticky="w", pady=(0, 8))
+
+            self._essay_textbox = ctk.CTkTextbox(
+                outer,
+                height=180,
+                font=T.FONT_BODY,
+                fg_color=T.BG_SECONDARY,
+                text_color=T.TEXT_PRIMARY,
+                border_color=T.BORDER_DEFAULT,
+                border_width=1,
+                corner_radius=8,
+                wrap="word",
+            )
+            self._essay_textbox.grid(row=3, column=0, sticky="ew")
+            draft = str(self._exam_answers.get(self._exam_index, ""))
+            if draft:
+                self._essay_textbox.insert("0.0", draft)
+            self._essay_textbox.bind(
+                "<KeyRelease>",
+                lambda _e: (self._save_current_essay_draft(), self._update_exam_progress()),
+            )
+            return
 
         ctk.CTkLabel(
             outer,
@@ -251,6 +352,13 @@ class QuizView(ctk.CTkFrame):
     # ── Logic trả lời ────────────────────────────────────────────────────────
 
     def _on_mc_answer(self, chosen_idx: int):
+        if self._exam_mode:
+            self._exam_answers[self._exam_index] = chosen_idx
+            for i, btn in enumerate(self._choice_buttons):
+                btn.set_state("selected" if i == chosen_idx else "default")
+            self._update_exam_progress()
+            return
+
         if self._answered:
             return
         self._answered = True
@@ -335,11 +443,13 @@ class QuizView(ctk.CTkFrame):
         answer_box.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         answer_box.columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
+        ans_lbl = ctk.CTkLabel(
             answer_box, text=str(q.correct_answer),
             font=T.FONT_BODY, text_color=T.TEXT_SUCCESS,
-            wraplength=680, justify="left", anchor="nw",
-        ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+            wraplength=300, justify="left", anchor="w",
+        )
+        ans_lbl.grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+        bind_auto_wrap(answer_box, ans_lbl, horizontal_margin=T.PADDING_INNER * 2 + 12)
 
         if q.explanation:
             ctk.CTkLabel(
@@ -363,11 +473,89 @@ class QuizView(ctk.CTkFrame):
 
     # ── Điều hướng ───────────────────────────────────────────────────────────
 
+    def _save_current_essay_draft(self):
+        if (
+            self._exam_mode
+            and self._current_q is not None
+            and self._current_q.type == QuizMode.ESSAY
+            and self._essay_textbox is not None
+        ):
+            txt = self._essay_textbox.get("0.0", "end").strip()
+            if txt:
+                self._exam_answers[self._exam_index] = txt
+            else:
+                self._exam_answers.pop(self._exam_index, None)
+
+    def _prev_question(self):
+        if not self._exam_mode:
+            return
+        self._save_current_essay_draft()
+        if self._exam_index > 0:
+            self._exam_index -= 1
+            self._load_current_question()
+
     def _next_question(self):
+        if self._exam_mode:
+            self._save_current_essay_draft()
+            if self._exam_index < self._total - 1:
+                self._exam_index += 1
+                self._load_current_question()
+            return
+
         if self._session.current_index >= self._total:
             self._finish()
         else:
             self._load_current_question()
+
+    def _confirm_submit_exam(self):
+        self._save_current_essay_draft()
+        answered = self._exam_answered_count()
+        unanswered = self._total - answered
+
+        if unanswered > 0:
+            msg = (
+                f"Bạn đã trả lời {answered}/{self._total} câu "
+                f"(còn {unanswered} câu chưa trả lời).\n"
+                "Bạn có chắc chắn muốn nộp bài?"
+            )
+        else:
+            msg = (
+                f"Bạn đã hoàn thành tất cả {self._total} câu.\n"
+                "Xác nhận nộp bài để xem điểm và đáp án?"
+            )
+
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Xác nhận nộp bài")
+        dialog.geometry("380x170")
+        dialog.resizable(False, False)
+        dialog.configure(fg_color=T.BG_SECONDARY)
+        dialog.grab_set()
+        dialog.focus()
+
+        ctk.CTkLabel(
+            dialog,
+            text=msg,
+            font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
+            wraplength=340, justify="center",
+        ).pack(pady=(24, 16), padx=20)
+
+        btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
+        btn_frame.pack()
+
+        AppButton(
+            btn_frame, text="Làm tiếp", command=dialog.destroy,
+            style="secondary", width=130, height=T.BTN_HEIGHT_SM,
+        ).grid(row=0, column=0, padx=8)
+
+        AppButton(
+            btn_frame, text="🏁  Nộp bài",
+            command=lambda: (dialog.destroy(), self._submit_exam()),
+            style="primary", width=130, height=T.BTN_HEIGHT_SM,
+        ).grid(row=0, column=1, padx=8)
+
+    def _submit_exam(self):
+        self._session.submit_exam(self._exam_answers)
+        self._finish()
 
     def _finish(self):
         self._progress_bar.set(1.0)
