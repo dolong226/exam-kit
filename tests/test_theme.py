@@ -1,0 +1,54 @@
+"""Unit tests for theme mode persistence and palette token consistency."""
+
+import re
+from pathlib import Path
+import tempfile
+import unittest
+
+from studykit.gui import theme as T
+
+
+class TestThemeSettings(unittest.TestCase):
+    def test_load_and_save_theme_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "settings.json"
+            self.assertEqual(T.load_theme_mode(settings_path=cfg), "dark")
+
+            T.save_theme_mode("light", settings_path=cfg)
+            self.assertEqual(T.load_theme_mode(settings_path=cfg), "light")
+
+            T.save_theme_mode("dark", settings_path=cfg)
+            self.assertEqual(T.load_theme_mode(settings_path=cfg), "dark")
+
+            # Invalid value falls back to dark
+            T.save_theme_mode("neon", settings_path=cfg)
+            self.assertEqual(T.load_theme_mode(settings_path=cfg), "dark")
+
+    def test_color_tokens_are_light_dark_tuples(self):
+        size_tokens = {"BTN_CORNER", "BTN_HEIGHT", "BTN_HEIGHT_SM"}
+        color_attrs = [
+            name for name in dir(T)
+            if name.startswith(("BG_", "TEXT_", "BTN_", "BADGE_", "BORDER_"))
+            and name not in size_tokens
+        ]
+        self.assertGreater(len(color_attrs), 20)
+        for name in color_attrs:
+            val = getattr(T, name)
+            self.assertIsInstance(val, tuple, f"{name} must be a (light, dark) tuple")
+            self.assertEqual(len(val), 2, f"{name} must have 2 colors")
+            self.assertTrue(val[0].startswith("#"), f"{name}[0] must be hex")
+            self.assertTrue(val[1].startswith("#"), f"{name}[1] must be hex")
+
+    def test_all_gui_theme_references_exist(self):
+        gui_dir = Path(__file__).parent.parent / "studykit" / "gui"
+        missing = []
+        for py_file in gui_dir.glob("*.py"):
+            content = py_file.read_text(encoding="utf-8")
+            for attr in re.findall(r"\bT\.([A-Z0-9_]+)\b", content):
+                if not hasattr(T, attr):
+                    missing.append(f"{py_file.name}: T.{attr}")
+        self.assertEqual(missing, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -34,14 +34,14 @@ class AppButton(ctk.CTkButton):
         },
         "success": {
             "fg_color": T.BTN_SUCCESS,
-            "hover_color": "#3ab890",
+            "hover_color": ("#14966a", "#3ab890"),
             "text_color": T.BTN_SUCCESS_TEXT,
             "border_width": 0,
         },
         "danger": {
             "fg_color": T.BTN_PRIMARY,
             "hover_color": T.BTN_PRIMARY_HOVER,
-            "text_color": "#ffffff",
+            "text_color": T.BTN_PRIMARY_TEXT,
             "border_width": 0,
         },
     }
@@ -212,7 +212,7 @@ class ChoiceButton(ctk.CTkButton):
             "selected": {
                 "fg_color": T.BTN_CHOICE_SELECTED,
                 "border_color": T.BORDER_ACCENT,
-                "text_color": "#ffffff",
+                "text_color": T.TEXT_PRIMARY,
                 "hover_color": T.BTN_CHOICE_SELECTED,
             },
             "correct": {

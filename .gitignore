@@ -31,4 +31,7 @@ outputs/
 .DS_Store
 Thumbs.db
 
+# PyInstaller build artifacts & executables
+
+dist/
 

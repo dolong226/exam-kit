@@ -5,7 +5,7 @@ Hiển thị điểm, danh sách câu sai + giải thích, nút làm lại / v�
 
 import customtkinter as ctk
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from studykit.core.models import QuizMode, UserResponse
 from studykit.core.quiz_engine import QuizSession
@@ -102,7 +102,39 @@ class ResultView(ctk.CTkFrame):
             style="primary",
             width=110,
             height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=2, padx=12, pady=10)
+        ).grid(row=0, column=2, padx=(12, 6), pady=10)
+
+        self._theme_btn = ctk.CTkButton(
+            bar,
+            text=self._theme_btn_label(),
+            command=self._on_toggle_theme,
+            fg_color=T.BG_CARD,
+            hover_color=T.BG_HOVER,
+            text_color=T.TEXT_PRIMARY,
+            border_width=1,
+            border_color=T.BORDER_DEFAULT,
+            font=T.FONT_BODY,
+            width=T.BTN_HEIGHT_SM,
+            height=T.BTN_HEIGHT_SM,
+            corner_radius=T.BTN_CORNER,
+        )
+        self._theme_btn.grid(row=0, column=3, padx=(0, 12), pady=10)
+
+    def _theme_btn_label(self, mode: Optional[str] = None) -> str:
+        cur = mode or (
+            self.winfo_toplevel().get_theme_mode()
+            if hasattr(self.winfo_toplevel(), "get_theme_mode")
+            else "dark"
+        )
+        return "☀" if cur == "dark" else "☾"
+
+    def _on_toggle_theme(self):
+        top = self.winfo_toplevel()
+        if hasattr(top, "toggle_theme_mode"):
+            top.toggle_theme_mode()
+
+    def on_theme_changed(self, mode: str):
+        self._theme_btn.configure(text=self._theme_btn_label(mode))
 
     def _build_body(self):
         scroll = ctk.CTkScrollableFrame(

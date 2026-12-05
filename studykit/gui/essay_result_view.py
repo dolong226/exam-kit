@@ -14,7 +14,7 @@ from .widgets import AppButton, Card, SectionLabel, Divider
 
 _GRADE_META = {
     GradeLevel.EXCELLENT: ("🟢 XUẤT SẮC",  T.TEXT_SUCCESS),
-    GradeLevel.GOOD:      ("🔵 TỐT",        "#4ec3ca"),
+    GradeLevel.GOOD:      ("🔵 TỐT",        T.TEXT_INFO),
     GradeLevel.PARTIAL:   ("🟡 MỘT PHẦN",  T.TEXT_WARNING),
     GradeLevel.INCORRECT: ("🔴 CHƯA ĐẠT",  T.TEXT_ERROR),
 }

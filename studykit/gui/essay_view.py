@@ -22,9 +22,9 @@ from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, Progress
 
 _GRADE_META = {
     GradeLevel.EXCELLENT: ("🟢  XUẤT SẮC",  T.TEXT_SUCCESS,  T.BTN_CHOICE_CORRECT,  T.BTN_CHOICE_CORRECT_BORDER),
-    GradeLevel.GOOD:      ("🔵  TỐT",        "#4ec3ca",       "#1a3040",              "#4ec3ca"),
-    GradeLevel.PARTIAL:   ("🟡  MỘT PHẦN",  T.TEXT_WARNING,  "#302010",              T.TEXT_WARNING),
-    GradeLevel.INCORRECT: ("🔴  CHƯA ĐẠT",  T.TEXT_ERROR,   T.BTN_CHOICE_WRONG,     T.BTN_CHOICE_WRONG_BORDER),
+    GradeLevel.GOOD:      ("🔵  TỐT",        T.TEXT_INFO,     T.BADGE_MIXED_BG,      T.TEXT_INFO),
+    GradeLevel.PARTIAL:   ("🟡  MỘT PHẦN",  T.TEXT_WARNING,  T.BADGE_ESSAY_BG,      T.TEXT_WARNING),
+    GradeLevel.INCORRECT: ("🔴  CHƯA ĐẠT",  T.TEXT_ERROR,    T.BTN_CHOICE_WRONG,    T.BTN_CHOICE_WRONG_BORDER),
 }
 
 
@@ -243,7 +243,7 @@ class EssayView(ctk.CTkFrame):
 
         if g.error:
             # Lỗi API
-            err_card = Card(container, color="#2a1a1a")
+            err_card = Card(container, color=T.BTN_CHOICE_WRONG)
             err_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
             err_card.columnconfigure(0, weight=1)
             ctk.CTkLabel(

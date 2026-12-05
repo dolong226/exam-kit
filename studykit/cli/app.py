@@ -6,7 +6,7 @@ from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import parse_testbank
 from studykit.core.quiz_engine import QuizSession
 from studykit.core.reporter import export_wrong_answers
-from cli import display
+from studykit.cli import display
 
 # Khởi tạo Typer App
 app = typer.Typer(help="Bộ công cụ hỗ trợ học tập đa năng (CLI/GUI).")
@@ -16,7 +16,7 @@ app = typer.Typer(help="Bộ công cụ hỗ trợ học tập đa năng (CLI/GU
 def run(
     file_path: Path = typer.Argument(
         ..., 
-        help="Đường dẫn đến file test bank (.yaml)",
+        help="Đường dẫn đến file đề (.md, .markdown, .yaml, .yml)",
         exists=True,
         file_okay=True,
         dir_okay=False,
@@ -44,7 +44,7 @@ def run(
 
     # 2. Đọc và phân tích cấu trúc file Test Bank
     try:
-        testbank = parse_testbank(file_path)
+        testbank = parse_testbank(file_path, mode=quiz_mode)
     except Exception as e:
         typer.secho(f"Lỗi nạp dữ liệu: {e}", fg=typer.colors.RED)
         raise typer.Exit(code=1)
