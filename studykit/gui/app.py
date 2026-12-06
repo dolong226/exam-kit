@@ -1,12 +1,25 @@
 """
-GUI App — Entry point và Navigation controller.
+GUI App — Entry point và Navigation controller (PySide6).
 """
+
+from __future__ import annotations
 
 from pathlib import Path
 import sys
 from typing import Optional
 
-import customtkinter as ctk
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QWheelEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QVBoxLayout,
+    QWidget,
+)
 
 from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import (
@@ -20,73 +33,35 @@ from . import theme as T
 from .home_view import HomeView, QuizStartRequest
 from .quiz_view import QuizView
 from .result_view import ResultView
-from .widgets import refresh_all_auto_wraps
-
-
-def _install_ctrl_wheel_scroll_guard() -> None:
-    """Không cuộn CTkScrollableFrame khi đang giữ phím Ctrl (để Ctrl+lăn chuột chỉ zoom)."""
-    orig = getattr(ctk.CTkScrollableFrame, "_mouse_wheel_all", None)
-    if orig is None or getattr(orig, "_ctrl_guard_installed", False):
-        return
-
-    def _guarded_mouse_wheel_all(self, event):
-        if getattr(event, "state", 0) & 0x0004:
-            return
-        return orig(self, event)
-
-    _guarded_mouse_wheel_all._ctrl_guard_installed = True
-    ctk.CTkScrollableFrame._mouse_wheel_all = _guarded_mouse_wheel_all
-
-
-_install_ctrl_wheel_scroll_guard()
-
-
-def _install_smooth_draw_guard() -> None:
-    """Ngăn CTkScrollbar/CTkOptionMenu gọi update_idletasks() toàn cục giữa lúc layout/zoom đang chạy."""
-    for cls in (ctk.CTkScrollbar, ctk.CTkOptionMenu):
-        orig = getattr(cls, "_draw", None)
-        if orig is None or getattr(orig, "_smooth_draw_guarded", False):
-            continue
-
-        def _make_guarded(orig_fn):
-            def _guarded_draw(self, *args, **kwargs):
-                canvas = getattr(self, "_canvas", None)
-                if canvas is not None and not getattr(canvas, "_noop_idle_installed", False):
-                    try:
-                        canvas.update_idletasks = lambda: None
-                        canvas._noop_idle_installed = True
-                    except Exception:
-                        pass
-                return orig_fn(self, *args, **kwargs)
-
-            _guarded_draw._smooth_draw_guarded = True
-            return _guarded_draw
-
-        cls._draw = _make_guarded(orig)
-
-
-_install_smooth_draw_guard()
+from .widgets import PrimaryButton, apply_card_shadow
 
 
 def _resolve_app_icon() -> Optional[Path]:
     """Tìm file icon `assets/examkit.ico` khi chạy từ source hoặc file `.exe`."""
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        bundled = Path(sys._MEIPASS) / "assets" / "examkit.ico"
-        if bundled.is_file():
-            return bundled
-    local = Path(__file__).resolve().parent.parent.parent / "assets" / "examkit.ico"
-    return local if local.is_file() else None
+    p = T.resource_path("assets/examkit.ico")
+    return p if p.is_file() else None
 
 
-def launch_gui(initial_file: Optional[Path] = None) -> None:
-    initial_theme = T.load_theme_mode()
-    ctk.set_appearance_mode(initial_theme)
-    ctk.set_default_color_theme("dark-blue")
-    app = ExamKitApp(initial_file=initial_file, initial_theme=initial_theme)
-    app.mainloop()
+class _CtrlWheelFilter(QObject):
+    """Chặn cuộn trang khi đang giữ Ctrl + lăn chuột và chuyển sang zoom UI."""
+
+    def __init__(self, app_win: "ExamKitApp"):
+        super().__init__(app_win)
+        self._win = app_win
+
+    def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.Wheel and isinstance(event, QWheelEvent):
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                delta = event.angleDelta().y()
+                if delta > 0:
+                    self._win.zoom_in()
+                elif delta < 0:
+                    self._win.zoom_out()
+                return True
+        return super().eventFilter(obj, event)
 
 
-class ExamKitApp(ctk.CTk):
+class ExamKitApp(QMainWindow):
     def __init__(
         self,
         initial_file: Optional[Path] = None,
@@ -95,36 +70,34 @@ class ExamKitApp(ctk.CTk):
     ):
         super().__init__()
         self._theme_mode: str = (initial_theme or T.load_theme_mode()).lower()
-        ctk.set_appearance_mode(self._theme_mode)
+        self._zoom_scale: float = T.load_zoom_scale()
+        self._workspace_root: Optional[Path] = workspace_root
+        self._last_request: Optional[QuizStartRequest] = None
+        self._last_session: Optional[QuizSession] = None
+        self._current_view: Optional[QWidget] = None
 
-        self.title("Exam Kit")
-        self.geometry(f"{T.WINDOW_WIDTH}x{T.WINDOW_HEIGHT}")
-        self.minsize(T.WINDOW_MIN_WIDTH, T.WINDOW_MIN_HEIGHT)
-        self.configure(fg_color=T.BG_PRIMARY)
+        self.setWindowTitle("Exam Kit")
+        self.resize(T.WINDOW_WIDTH, T.WINDOW_HEIGHT)
+        self.setMinimumSize(T.WINDOW_MIN_WIDTH, T.WINDOW_MIN_HEIGHT)
 
         icon_path = _resolve_app_icon()
         if icon_path is not None:
-            try:
-                self.iconbitmap(str(icon_path))
-            except Exception:
-                pass
+            self.setWindowIcon(QIcon(str(icon_path)))
 
-        self._workspace_root: Optional[Path] = workspace_root
-        self._last_request: Optional[QuizStartRequest] = None
-        self._zoom_scale: float = T.load_zoom_scale()
-        self._zoom_toast: Optional[ctk.CTkLabel] = None
+        self._zoom_toast: Optional[QFrame] = None
+        self._zoom_toast_lbl: Optional[QLabel] = None
+        self._zoom_toast_icon: Optional[QLabel] = None
         self._zoom_toast_visible: bool = False
-        self._zoom_toast_after_id: Optional[str] = None
-        self._zoom_commit_after_id: Optional[str] = None
-        self._zoom_idle_after_id: Optional[str] = None
-        self._applied_zoom_scale: float = self._zoom_scale
+        self._zoom_toast_timer = QTimer(self)
+        self._zoom_toast_timer.setSingleShot(True)
+        self._zoom_toast_timer.timeout.connect(self._hide_zoom_toast)
 
-        T.init_zoom_fonts(self._zoom_scale)
+        app = QApplication.instance()
+        if app is not None:
+            T.apply_theme(app, self._theme_mode, zoom_scale=self._zoom_scale)
+            self._wheel_filter = _CtrlWheelFilter(self)
+            app.installEventFilter(self._wheel_filter)
 
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-
-        self._current_view: Optional[ctk.CTkFrame] = None
         self._bind_zoom_shortcuts()
         self._show_home(initial_file=initial_file)
 
@@ -136,35 +109,32 @@ class ExamKitApp(ctk.CTk):
     def set_theme_mode(self, mode: str) -> None:
         normalized = T.save_theme_mode(mode)
         self._theme_mode = normalized
-        ctk.set_appearance_mode(normalized)
+        app = QApplication.instance()
+        if app is not None:
+            T.apply_theme(app, normalized, zoom_scale=self._zoom_scale)
         if self._current_view is not None and hasattr(self._current_view, "on_theme_changed"):
             self._current_view.on_theme_changed(normalized)
+        self._refresh_zoom_toast_theme()
 
     def toggle_theme_mode(self) -> str:
         next_mode = "light" if self._theme_mode == "dark" else "dark"
         self.set_theme_mode(next_mode)
         return next_mode
 
+    def on_theme_changed(self, mode: str) -> None:
+        self._theme_mode = mode
+        if self._current_view is not None and hasattr(self._current_view, "on_theme_changed"):
+            self._current_view.on_theme_changed(mode)
+        self._refresh_zoom_toast_theme()
+
     # ── Zoom (Ctrl + / -, Ctrl + lăn chuột, Ctrl + 0) ────────────────────────
 
     def _bind_zoom_shortcuts(self) -> None:
-        for seq in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
-            self.bind_all(seq, lambda _e: self.zoom_in(), add="+")
-        for seq in ("<Control-minus>", "<Control-underscore>", "<Control-KP_Subtract>"):
-            self.bind_all(seq, lambda _e: self.zoom_out(), add="+")
-        for seq in ("<Control-0>", "<Control-KP_0>"):
-            self.bind_all(seq, lambda _e: self.reset_zoom(), add="+")
-        self.bind_all("<Control-MouseWheel>", self._on_ctrl_mouse_wheel, add="+")
-        self.bind_all("<Control-Button-4>", lambda _e: self.zoom_in(), add="+")
-        self.bind_all("<Control-Button-5>", lambda _e: self.zoom_out(), add="+")
-
-    def _on_ctrl_mouse_wheel(self, event) -> str:
-        delta = getattr(event, "delta", 0)
-        if delta > 0:
-            self.zoom_in()
-        elif delta < 0:
-            self.zoom_out()
-        return "break"
+        for seq in ("Ctrl++", "Ctrl+="):
+            QShortcut(QKeySequence(seq), self, activated=self.zoom_in)
+        for seq in ("Ctrl+-", "Ctrl+_"):
+            QShortcut(QKeySequence(seq), self, activated=self.zoom_out)
+        QShortcut(QKeySequence("Ctrl+0"), self, activated=self.reset_zoom)
 
     def get_zoom_scale(self) -> float:
         return self._zoom_scale
@@ -172,60 +142,13 @@ class ExamKitApp(ctk.CTk):
     def set_zoom_scale(self, scale: float, persist: bool = True) -> float:
         normalized = T.clamp_zoom_scale(scale)
         self._zoom_scale = normalized
-        self._show_zoom_toast()
-
-        if abs(normalized - self._applied_zoom_scale) < 1e-6:
-            if self._zoom_commit_after_id is not None:
-                try:
-                    self.after_cancel(self._zoom_commit_after_id)
-                except Exception:
-                    pass
-                self._zoom_commit_after_id = None
-            return normalized
-
-        if not self.winfo_viewable():
-            self._commit_zoom(persist=persist)
-            return normalized
-
-        if self._zoom_commit_after_id is not None:
-            try:
-                self.after_cancel(self._zoom_commit_after_id)
-            except Exception:
-                pass
-        self._zoom_commit_after_id = self.after(28, lambda p=persist: self._commit_zoom(persist=p))
-        return normalized
-
-    def _commit_zoom(self, persist: bool = True) -> None:
-        self._zoom_commit_after_id = None
-        try:
-            if not self.winfo_exists():
-                return
-        except Exception:
-            return
-        target = self._zoom_scale
-        if abs(target - self._applied_zoom_scale) >= 1e-6:
-            self._applied_zoom_scale = target
-            T.apply_zoom_fonts(target)
-            refresh_all_auto_wraps()
-            if self._zoom_idle_after_id is not None:
-                try:
-                    self.after_cancel(self._zoom_idle_after_id)
-                except Exception:
-                    pass
-            self._zoom_idle_after_id = self.after_idle(refresh_all_auto_wraps)
+        app = QApplication.instance()
+        if app is not None:
+            T.apply_theme(app, self._theme_mode, zoom_scale=normalized)
         if persist:
-            T.save_zoom_scale(target)
-
-    def destroy(self):
-        for attr in ("_zoom_toast_after_id", "_zoom_commit_after_id", "_zoom_idle_after_id"):
-            after_id = getattr(self, attr, None)
-            if after_id is not None:
-                try:
-                    self.after_cancel(after_id)
-                except Exception:
-                    pass
-                setattr(self, attr, None)
-        super().destroy()
+            T.save_zoom_scale(normalized)
+        self._show_zoom_toast()
+        return normalized
 
     def zoom_in(self) -> float:
         return self.set_zoom_scale(self._zoom_scale + T.ZOOM_STEP)
@@ -236,60 +159,84 @@ class ExamKitApp(ctk.CTk):
     def reset_zoom(self) -> float:
         return self.set_zoom_scale(1.0)
 
-    def _show_zoom_toast(self) -> None:
-        pct = int(round(self._zoom_scale * 100))
-        if self._zoom_toast is None or not self._zoom_toast.winfo_exists():
-            self._zoom_toast = ctk.CTkLabel(
-                self,
-                text="",
-                font=T.FONT_SMALL_BOLD,
-                fg_color=T.BG_CARD,
-                text_color=T.TEXT_PRIMARY,
-                corner_radius=8,
-                padx=12,
-                pady=6,
-            )
-        self._zoom_toast.configure(text=f"  🔍  {pct}%  ")
-        if not self._zoom_toast_visible:
-            self._zoom_toast.place(relx=0.985, rely=0.96, anchor="se")
-            self._zoom_toast.lift()
-            self._zoom_toast_visible = True
+    def _ensure_zoom_toast(self) -> None:
+        if self._zoom_toast is not None:
+            return
+        toast = QFrame(self)
+        toast.setObjectName("Card")
+        apply_card_shadow(toast, blur=18, offset_y=2)
+        lay = QHBoxLayout(toast)
+        lay.setContentsMargins(12, 8, 14, 8)
+        lay.setSpacing(6)
+        icon_lbl = QLabel(toast)
+        icon_lbl.setFixedSize(16, 16)
+        lay.addWidget(icon_lbl)
+        txt_lbl = QLabel("", toast)
+        txt_lbl.setObjectName("BodyLabel")
+        txt_lbl.setStyleSheet("font-weight: 700;")
+        lay.addWidget(txt_lbl)
 
-        if self._zoom_toast_after_id is not None:
-            try:
-                self.after_cancel(self._zoom_toast_after_id)
-            except Exception:
-                pass
-        self._zoom_toast_after_id = self.after(1300, self._hide_zoom_toast)
+        self._zoom_toast = toast
+        self._zoom_toast_icon = icon_lbl
+        self._zoom_toast_lbl = txt_lbl
+        self._refresh_zoom_toast_theme()
+
+    def _refresh_zoom_toast_theme(self) -> None:
+        if self._zoom_toast_icon is not None:
+            t = T.get_tokens()
+            self._zoom_toast_icon.setPixmap(T.svg_pixmap("search", str(t["primary"]), size=15))
+
+    def _show_zoom_toast(self) -> None:
+        self._ensure_zoom_toast()
+        assert self._zoom_toast is not None and self._zoom_toast_lbl is not None
+        pct = int(round(self._zoom_scale * 100))
+        self._zoom_toast_lbl.setText(f"{pct}%")
+        self._zoom_toast.adjustSize()
+        self._position_zoom_toast()
+        self._zoom_toast.show()
+        self._zoom_toast.raise_()
+        self._zoom_toast_visible = True
+        self._zoom_toast_timer.start(1300)
+
+    def _position_zoom_toast(self) -> None:
+        if self._zoom_toast is None:
+            return
+        margin = 20
+        x = max(margin, self.width() - self._zoom_toast.width() - margin)
+        y = max(margin, self.height() - self._zoom_toast.height() - margin - 24)
+        self._zoom_toast.move(x, y)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._zoom_toast_visible:
+            self._position_zoom_toast()
 
     def _hide_zoom_toast(self) -> None:
-        self._zoom_toast_after_id = None
         self._zoom_toast_visible = False
-        if self._zoom_toast is not None and self._zoom_toast.winfo_exists():
-            self._zoom_toast.place_forget()
+        if self._zoom_toast is not None:
+            self._zoom_toast.hide()
 
     # ── Navigation ───────────────────────────────────────────────────────────
 
-    def _clear_view(self):
-        if self._current_view is not None:
-            self._current_view.destroy()
-            self._current_view = None
+    def _set_view(self, view: QWidget) -> None:
+        old = self._current_view
+        self._current_view = view
+        self.setCentralWidget(view)
+        if old is not None:
+            old.deleteLater()
 
-    def _show_home(self, initial_file: Optional[Path] = None):
-        self._clear_view()
+    def _show_home(self, initial_file: Optional[Path] = None) -> None:
         view = HomeView(
-            self,
             on_start=self._start_quiz,
             initial_file=initial_file,
             workspace_root=self._workspace_root,
             theme_mode=self._theme_mode,
             on_theme_change=self.set_theme_mode,
+            parent=self,
         )
-        view.grid(row=0, column=0, sticky="nsew")
-        self._current_view = view
+        self._set_view(view)
 
-    def _start_quiz(self, request: QuizStartRequest):
-        """Được gọi từ HomeView khi user bấm Bắt đầu (từ file .md hoặc dán nội dung)."""
+    def _start_quiz(self, request: QuizStartRequest) -> None:
         self._last_request = request
 
         try:
@@ -326,7 +273,6 @@ class ExamKitApp(ctk.CTk):
             self._show_error(f"Lỗi nạp bộ đề:\n{e}")
             return
 
-        # Xác định chế độ làm bài
         quiz_mode = request.mode
         if quiz_mode is None and request.file_path is not None:
             quiz_mode = detect_mode_from_path(request.file_path)
@@ -361,17 +307,15 @@ class ExamKitApp(ctk.CTk):
             )
             return
 
-        self._clear_view()
         view = QuizView(
-            self,
             session=session,
             on_finish=self._show_result,
             on_back=self._back_to_home,
+            parent=self,
         )
-        view.grid(row=0, column=0, sticky="nsew")
-        self._current_view = view
+        self._set_view(view)
 
-    def _back_to_home(self):
+    def _back_to_home(self) -> None:
         last_file = None
         if self._last_request is not None:
             if self._last_request.file_path is not None:
@@ -380,45 +324,82 @@ class ExamKitApp(ctk.CTk):
                 last_file = self._last_request.file_paths[0]
         self._show_home(initial_file=last_file if last_file and last_file.is_file() else None)
 
-    def _show_result(self, session: QuizSession):
-        self._clear_view()
+    def _show_result(self, session: QuizSession) -> None:
+        self._last_session = session
         view = ResultView(
-            self,
             session=session,
             on_home=self._back_to_home,
             on_retry=self._retry_quiz,
+            on_review_question=self._show_review_question,
+            parent=self,
         )
-        view.grid(row=0, column=0, sticky="nsew")
-        self._current_view = view
+        self._set_view(view)
 
-    def _retry_quiz(self):
+    def _show_review_question(self, index: int = 0) -> None:
+        if self._last_session is None:
+            return
+        view = QuizView(
+            session=self._last_session,
+            on_finish=self._show_result,
+            on_back=lambda: self._show_result(self._last_session),  # type: ignore[arg-type]
+            review_mode=True,
+            initial_index=index,
+            parent=self,
+        )
+        self._set_view(view)
+
+    def _retry_quiz(self) -> None:
         if self._last_request is not None:
             self._start_quiz(self._last_request)
         else:
             self._show_home()
 
-    def _show_error(self, message: str):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Lỗi")
-        dialog.geometry("440x220")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
+    def _show_error(self, message: str) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Lỗi")
+        dlg.setFixedWidth(430)
 
-        ctk.CTkLabel(
-            dialog, text="Đã xảy ra lỗi",
-            font=T.FONT_HEADING, text_color=T.TEXT_ERROR,
-        ).pack(pady=(20, 8))
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
 
-        ctk.CTkLabel(
-            dialog, text=message,
-            font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-            wraplength=400, justify="center",
-        ).pack(padx=20)
+        title = QLabel("Đã xảy ra lỗi", dlg)
+        title.setObjectName("FeedbackWrong")
+        lay.addWidget(title)
 
-        ctk.CTkButton(
-            dialog, text="Đóng", command=dialog.destroy,
-            fg_color=T.BTN_PRIMARY, hover_color=T.BTN_PRIMARY_HOVER,
-            corner_radius=T.BTN_CORNER, width=100, height=T.BTN_HEIGHT_SM,
-        ).pack(pady=16)
+        body = QLabel(message, dlg)
+        body.setObjectName("BodyLabel")
+        body.setWordWrap(True)
+        lay.addWidget(body)
+
+        ok_btn = PrimaryButton("Đóng", parent=dlg)
+        ok_btn.clicked.connect(dlg.accept)
+        lay.addWidget(ok_btn, 0, Qt.AlignmentFlag.AlignRight)
+
+        dlg.exec()
+
+
+def launch_gui(initial_file: Optional[Path] = None) -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ExamKit.App")
+        except Exception:
+            pass
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName("Exam Kit")
+    app.setOrganizationName("ExamKit")
+
+    icon_path = _resolve_app_icon()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
+
+    T.load_bundled_fonts()
+    initial_theme = T.load_theme_mode()
+    zoom = T.load_zoom_scale()
+    T.apply_theme(app, initial_theme, zoom_scale=zoom)
+
+    win = ExamKitApp(initial_file=initial_file, initial_theme=initial_theme)
+    win.show()
+    app.exec()

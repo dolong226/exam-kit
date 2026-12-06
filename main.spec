@@ -5,7 +5,11 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('assets/examkit.ico', 'assets')],
+    datas=[
+        ('assets/examkit.ico', 'assets'),
+        ('assets/icons', 'assets/icons'),
+        ('assets/fonts', 'assets/fonts'),
+    ],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

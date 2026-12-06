@@ -4,11 +4,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import customtkinter as ctk
+from PySide6.QtWidgets import QApplication, QLabel
 
 from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import parse_markdown_text, parse_multiple_testbanks
 from studykit.core.quiz_engine import QuizSession
+from studykit.gui import theme as T
 from studykit.gui.home_view import (
     HomeView,
     SAMPLE_ESSAY_MARKDOWN,
@@ -19,6 +20,10 @@ from studykit.gui.home_view import (
 from studykit.gui.quiz_view import QuizView
 from studykit.gui.result_view import ResultView, _format_mc_value
 from studykit.gui.widgets import format_duration
+
+
+def _get_qapp() -> QApplication:
+    return QApplication.instance() or QApplication([])
 
 
 SAMPLE_QUIZ_MD = """# Đề Triết học mẫu
@@ -172,114 +177,106 @@ class TestExamTimerHelpers(unittest.TestCase):
 class TestExamGuiBehavior(unittest.TestCase):
     @staticmethod
     def _collect_label_texts(widget) -> list[str]:
-        texts = []
-        try:
-            text = widget.cget("text")
-            if text:
-                texts.append(str(text))
-        except Exception:
-            pass
-        for child in widget.winfo_children():
-            texts.extend(TestExamGuiBehavior._collect_label_texts(child))
-        return texts
+        return [lbl.text() for lbl in widget.findChildren(QLabel) if lbl.text()]
 
     def test_timer_only_in_exam_mode_and_full_review_text(self):
-        root = ctk.CTk()
-        root.withdraw()
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                home = HomeView(root, on_start=lambda _req: None, workspace_root=Path(tmp))
-                home.update_idletasks()
-                self.assertEqual(home._exam_time_frame.winfo_manager(), "")
-                home._exam_mode_seg.set("Kiểm tra")
-                home._on_exam_mode_change("Kiểm tra")
-                home.update_idletasks()
-                self.assertEqual(home._exam_time_frame.winfo_manager(), "grid")
-                home._exam_mode_seg.set("Ôn tập")
-                home._on_exam_mode_change("Ôn tập")
-                home.update_idletasks()
-                self.assertEqual(home._exam_time_frame.winfo_manager(), "")
-                home.destroy()
+        app = _get_qapp()
+        T.apply_theme(app, "light")
 
-            tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = HomeView(on_start=lambda _req: None, workspace_root=Path(tmp))
+            try:
+                self.assertTrue(home._exam_time_wrap.isHidden())
+                self.assertTrue(home._exam_mode_hint.isHidden())
+                home._exam_mode_seg.set_value("Kiểm tra", emit=True)
+                self.assertFalse(home._exam_time_wrap.isHidden())
+                self.assertFalse(home._exam_mode_hint.isHidden())
+                home._exam_mode_seg.set_value("Ôn tập", emit=True)
+                self.assertTrue(home._exam_time_wrap.isHidden())
+                self.assertTrue(home._exam_mode_hint.isHidden())
+            finally:
+                home.close()
+                home.deleteLater()
 
-            # Practice mode: NO timer chip, NO exam time on ResultView, full text in wrong review
-            practice_session = QuizSession(
-                tb,
-                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
-            )
-            practice_quiz = QuizView(root, practice_session, on_finish=lambda _s: None, on_back=lambda: None)
-            self.assertIsNone(practice_quiz._timer_chip)
-            practice_quiz.destroy()
+        tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
 
-            practice_session.submit_answer(0)  # wrong (A=0, correct B=1)
-            practice_session.submit_answer(1)
-            practice_session.submit_answer(0)
-            practice_res = ResultView(root, practice_session, on_home=lambda: None, on_retry=lambda: None)
-            practice_texts = self._collect_label_texts(practice_res)
-            self.assertIn("A. Tự nhiên và vũ trụ", practice_texts)
-            self.assertIn("B. Con người và chính trị - đạo đức", practice_texts)
-            self.assertFalse(any("Thời gian làm bài" in t for t in practice_texts))
-            practice_res.destroy()
+        # Practice mode: NO timer pill, NO exam time on ResultView, full text in wrong review
+        practice_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
+        )
+        practice_quiz = QuizView(practice_session, on_finish=lambda _s: None, on_back=lambda: None)
+        self.assertIsNone(practice_quiz._timer_pill)
+        practice_quiz.close()
+        practice_quiz.deleteLater()
 
-            # Exam mode: HAS timer chip, HAS exam time on ResultView, full text in review
-            exam_session = QuizSession(
-                tb,
-                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True, time_limit_minutes=10),
-            )
-            exam_quiz = QuizView(root, exam_session, on_finish=lambda _s: None, on_back=lambda: None)
-            self.assertIsNotNone(exam_quiz._timer_chip)
-            self.assertIn("10:00", exam_quiz._timer_chip.cget("text"))
-            exam_quiz.destroy()
+        practice_session.submit_answer(0)  # wrong (A=0, correct B=1)
+        practice_session.submit_answer(1)
+        practice_session.submit_answer(0)
+        practice_res = ResultView(practice_session, on_home=lambda: None, on_retry=lambda: None)
+        practice_texts = self._collect_label_texts(practice_res)
+        self.assertIn("A. Tự nhiên và vũ trụ", practice_texts)
+        self.assertIn("B. Con người và chính trị - đạo đức", practice_texts)
+        self.assertFalse(any("Thời gian làm bài" in t for t in practice_texts))
+        practice_res.close()
+        practice_res.deleteLater()
 
-            exam_session.submit_exam({0: 0, 1: 1}, elapsed_seconds=125, timed_out=False)
-            exam_res = ResultView(root, exam_session, on_home=lambda: None, on_retry=lambda: None)
-            exam_texts = self._collect_label_texts(exam_res)
-            self.assertIn("A. Tự nhiên và vũ trụ", exam_texts)
-            self.assertIn("B. Con người và chính trị - đạo đức", exam_texts)
-            self.assertTrue(any("02:05 / 10:00" in t for t in exam_texts))
-            exam_res.destroy()
-        finally:
-            root.destroy()
+        # Exam mode: HAS timer pill, HAS exam time on ResultView, full text in review
+        exam_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True, time_limit_minutes=10),
+        )
+        exam_quiz = QuizView(exam_session, on_finish=lambda _s: None, on_back=lambda: None)
+        self.assertIsNotNone(exam_quiz._timer_pill)
+        self.assertIn("10:00", exam_quiz._timer_pill.text())
+        exam_quiz.close()
+        exam_quiz.deleteLater()
+
+        exam_session.submit_exam({0: 0, 1: 1}, elapsed_seconds=125, timed_out=False)
+        exam_res = ResultView(exam_session, on_home=lambda: None, on_retry=lambda: None)
+        exam_texts = self._collect_label_texts(exam_res)
+        self.assertIn("A. Tự nhiên và vũ trụ", exam_texts)
+        self.assertIn("B. Con người và chính trị - đạo đức", exam_texts)
+        self.assertTrue(any("02:05 / 10:00" in t for t in exam_texts))
+        exam_res.close()
+        exam_res.deleteLater()
 
     def test_question_minimap_tracks_progress_and_jumps_in_exam_mode(self):
-        root = ctk.CTk()
-        root.withdraw()
-        try:
-            tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
+        app = _get_qapp()
+        T.apply_theme(app, "dark")
+        tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
 
-            # Exam mode: mini-map shows 1..3, tracks answered, and allows jumping
-            exam_session = QuizSession(
-                tb,
-                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True),
-            )
-            exam_quiz = QuizView(root, exam_session, on_finish=lambda _s: None, on_back=lambda: None)
-            self.assertIsNotNone(exam_quiz._minimap)
-            self.assertEqual(len(exam_quiz._minimap._buttons), 3)
-            self.assertEqual(exam_quiz._minimap._count_lbl.cget("text"), "0/3")
-            self.assertEqual(exam_quiz._minimap.grid_info()["column"], 1)
+        # Exam mode: mini-map shows 1..3, tracks answered, and allows jumping
+        exam_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True),
+        )
+        exam_quiz = QuizView(exam_session, on_finish=lambda _s: None, on_back=lambda: None)
+        self.assertIsNotNone(exam_quiz._minimap)
+        self.assertEqual(len(exam_quiz._minimap._buttons), 3)
+        self.assertEqual(exam_quiz._minimap._count_lbl.text(), "0/3")
 
-            exam_quiz._on_mc_answer(1)
-            self.assertEqual(exam_quiz._minimap._count_lbl.cget("text"), "1/3")
+        exam_quiz._on_mc_answer(1)
+        self.assertEqual(exam_quiz._minimap._count_lbl.text(), "1/3")
 
-            # Click câu 3 (index 2) trên mini-map
-            exam_quiz._minimap._buttons[2].invoke()
-            self.assertEqual(exam_quiz._exam_index, 2)
-            self.assertIn("Câu 3 / 3", exam_quiz._progress_label.cget("text"))
-            exam_quiz.destroy()
+        # Click câu 3 (index 2) trên mini-map
+        exam_quiz._minimap._buttons[2].click()
+        self.assertEqual(exam_quiz._exam_index, 2)
+        self.assertIn("Câu 3 / 3", exam_quiz._progress_label.text())
+        exam_quiz.close()
+        exam_quiz.deleteLater()
 
-            # Practice mode: mini-map tracks answered count and correctness
-            practice_session = QuizSession(
-                tb,
-                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
-            )
-            practice_quiz = QuizView(root, practice_session, on_finish=lambda _s: None, on_back=lambda: None)
-            self.assertEqual(practice_quiz._minimap._count_lbl.cget("text"), "0/3")
-            practice_quiz._on_mc_answer(1)
-            self.assertEqual(practice_quiz._minimap._count_lbl.cget("text"), "1/3")
-            practice_quiz.destroy()
-        finally:
-            root.destroy()
+        # Practice mode: mini-map tracks answered count and correctness
+        practice_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
+        )
+        practice_quiz = QuizView(practice_session, on_finish=lambda _s: None, on_back=lambda: None)
+        self.assertEqual(practice_quiz._minimap._count_lbl.text(), "0/3")
+        practice_quiz._on_mc_answer(1)
+        self.assertEqual(practice_quiz._minimap._count_lbl.text(), "1/3")
+        practice_quiz.close()
+        practice_quiz.deleteLater()
 
 
 class TestMultiTestBankAndTemplates(unittest.TestCase):

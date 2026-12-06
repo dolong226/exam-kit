@@ -1,24 +1,33 @@
 """
-HomeView — Màn hình chính dạng File Explorer + Cấu hình làm bài.
-
-Tính năng:
-  - Quản lý đề theo cấu trúc thư mục dạng File Explorer: hiển thị thư mục và file đề
-    bên trong vị trí hiện tại; click đúp (double-click) vào thư mục để mở và xem
-    thư mục con cùng các file .md bên trong.
-  - Điều hướng bằng thanh Breadcrumb, nút Lên thư mục cha, và tìm kiếm nhanh.
-  - Tạo thư mục mới (lồng nhau không giới hạn), đổi tên, di chuyển, xóa file/thư mục.
-  - Nhập file Markdown (.md/.markdown/.yaml) trực tiếp vào thư mục đang mở để làm đề ngay.
-  - Dán nội dung Markdown trực tiếp (chạy ngay hoặc lưu thành file .md vào thư mục đang mở).
-  - Tự động nhận diện Trắc nghiệm / Tự luận / Hỗn hợp từ nội dung file.
+HomeView — Màn hình Thư viện đề (File Explorer + Cấu hình làm bài) viết bằng PySide6.
+Giữ nguyên toàn bộ nghiệp vụ: quản lý thư mục, nhập/dán Markdown, sắp xếp, tìm kiếm,
+gộp nhiều bộ đề bằng checkbox, double-click làm ngay, menu chuột phải.
 """
+
+from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog
 from typing import Callable, Dict, List, Optional, Tuple
 
-import customtkinter as ctk
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QMouseEvent, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from studykit.core.models import QuizMode
 from studykit.core.parser import (
@@ -42,13 +51,23 @@ from studykit.core.workspace import (
     sort_workspace_nodes,
 )
 from . import theme as T
-from .widgets import AppButton, AppOptionMenu, Divider, bind_auto_wrap
+from .widgets import (
+    Badge,
+    Card,
+    Divider,
+    PrimaryButton,
+    SecondaryButton,
+    Segmented,
+    Switch,
+    ThemedComboBox,
+    repolish,
+)
 
 _SORT_OPTIONS = {
+    "Cũ nhất": "mtime_asc",
+    "Mới nhất": "mtime_desc",
     "Tên (A → Z)": "name_asc",
     "Tên (Z → A)": "name_desc",
-    "Mới nhất": "mtime_desc",
-    "Cũ nhất": "mtime_asc",
     "Nhiều mục nhất": "count_desc",
     "Ít mục nhất": "count_asc",
 }
@@ -77,10 +96,7 @@ _CUSTOM_TIME_LABEL = "Tùy chỉnh"
 
 
 def parse_question_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[int], Optional[str]]:
-    """
-    Parse số lượng câu hỏi người dùng nhập ở chế độ Tùy chỉnh.
-    Trả về (max_questions, error_message).
-    """
+    """Parse số lượng câu hỏi người dùng nhập ở chế độ Tùy chỉnh."""
     raw = raw_text.strip()
     if not raw:
         if allow_empty:
@@ -97,10 +113,7 @@ def parse_question_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optio
 
 
 def parse_time_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[int], Optional[str]]:
-    """
-    Parse thời gian làm bài (phút) người dùng nhập ở chế độ Tùy chỉnh.
-    Trả về (time_limit_minutes, error_message).
-    """
+    """Parse thời gian làm bài (phút) người dùng nhập ở chế độ Tùy chỉnh."""
     raw = raw_text.strip()
     if not raw:
         if allow_empty:
@@ -114,6 +127,7 @@ def parse_time_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[
     if val <= 0:
         return None, "Thời gian phải lớn hơn hoặc bằng 1 phút."
     return val, None
+
 
 SAMPLE_MC_MARKDOWN = """# <Tên bộ đề trắc nghiệm>
 
@@ -182,62 +196,95 @@ def _is_inside(path: Path, root: Path) -> bool:
         return False
 
 
-def _mode_badge_meta(info: TestBankInfo) -> Tuple[str, str, tuple, tuple]:
-    """Trả về (short_label, full_label, fg_color, text_color) cho badge loại đề."""
+def _mode_badge_meta(info: TestBankInfo) -> Tuple[str, str, str]:
+    """Trả về (short_label, full_label, badge_variant)."""
     if info.mc_count > 0 and info.essay_count > 0:
-        return "TN+TL", "HỖN HỢP", T.BADGE_MIXED_BG, T.BADGE_MIXED_FG
+        return "TN+TL", "HỖN HỢP", "ok"
     if info.essay_count > 0:
-        return "TL", "TỰ LUẬN", T.BADGE_ESSAY_BG, T.BADGE_ESSAY_FG
-    return "TN", "TRẮC NGHIỆM", T.BADGE_MC_BG, T.BADGE_MC_FG
+        return "TL", "TỰ LUẬN", "warn"
+    return "TN", "TRẮC NGHIỆM", "primary"
 
 
-class HomeView(ctk.CTkFrame):
+class _ExplorerRow(QFrame):
+    """Một dòng 48px trong danh sách Explorer (thư mục hoặc file đề)."""
+
+    clicked = Signal(object)
+    double_clicked = Signal()
+    right_clicked = Signal(object)
+
+    def __init__(self, is_last: bool = False, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setObjectName("ExplorerRow")
+        self.setFixedHeight(48)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setProperty("selected", "false")
+        if is_last:
+            self.setProperty("last", "true")
+
+    def set_selected(self, selected: bool) -> None:
+        self.setProperty("selected", "true" if selected else "false")
+        repolish(self)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(event.modifiers())
+        elif event.button() == Qt.MouseButton.RightButton:
+            self.right_clicked.emit(event.globalPosition().toPoint())
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
+        super().mouseDoubleClickEvent(event)
+
+
+class HomeView(QWidget):
     def __init__(
         self,
-        master,
         on_start: Callable[[QuizStartRequest], None],
         initial_file: Optional[Path] = None,
         workspace_root: Optional[Path] = None,
-        theme_mode: str = "dark",
+        theme_mode: str = "light",
         on_theme_change: Optional[Callable[[str], None]] = None,
+        parent: Optional[QWidget] = None,
     ):
-        super().__init__(master, fg_color=T.BG_HEADER, corner_radius=0)
+        super().__init__(parent)
+        self.setObjectName("MainPage")
         self._on_start = on_start
         self._theme_mode = theme_mode
         self._on_theme_change = on_theme_change
         self._workspace_root: Path = (workspace_root or get_workspace_root()).resolve()
         self._workspace_root.mkdir(parents=True, exist_ok=True)
 
-        # Trạng thái File Explorer
+        # Trạng thái Explorer
         self._current_folder: Path = self._workspace_root
         self._selected_folder: Optional[Path] = None
         self._tree_nodes: List[WorkspaceNode] = []
-        self._folder_rows: Dict[str, ctk.CTkFrame] = {}
-        self._file_rows: Dict[str, ctk.CTkFrame] = {}
+        self._folder_rows: Dict[str, _ExplorerRow] = {}
+        self._file_rows: Dict[str, _ExplorerRow] = {}
+        self._folder_icons: List[QLabel] = []
+        self._file_icons: List[QLabel] = []
         self._highlighted_folder_key: Optional[str] = None
         self._highlighted_file_keys: set[str] = set()
-        self._search_var = ctk.StringVar(value="")
         self._sort_mode: str = T.load_sort_mode()
 
-        # Cache metadata file theo (mtime_ns, size) để duyệt thư mục mượt mà
+        # Cache metadata file
         self._info_cache: Dict[str, Tuple[int, int, Optional[TestBankInfo], Optional[str]]] = {}
 
         # Trạng thái đề đang chọn
         self._selected_file: Optional[Path] = None
         self._checked_files: Dict[str, Path] = {}
-        self._file_check_vars: Dict[str, ctk.BooleanVar] = {}
+        self._file_checkboxes: Dict[str, QCheckBox] = {}
         self._pasted_markdown: Optional[str] = None
         self._pasted_title: str = "Đề dán trực tiếp"
         self._selected_info: Optional[TestBankInfo] = None
         self._selected_error: Optional[str] = None
-        self._context_menu: Optional[ctk.CTkToplevel] = None
-        self._context_menu_items: List[str] = []
-        self._outside_click_bindings: List[Tuple[str, str]] = []
 
         self._build_ui()
-        self.bind("<Destroy>", lambda e: self._close_context_menu() if e.widget is self else None, add="+")
+        self._bind_shortcuts()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
 
-        # Xử lý file khởi tạo (từ dòng lệnh / quay lại từ QuizView)
         if initial_file is not None and initial_file.is_file():
             resolved = initial_file.resolve()
             if _is_inside(resolved, self._workspace_root):
@@ -250,628 +297,509 @@ class HomeView(ctk.CTkFrame):
         else:
             self._refresh_tree()
 
+    def _bind_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: self._search_input.setFocus())
+        QShortcut(QKeySequence("F5"), self, activated=self._hard_refresh)
+
     # ── Build UI ─────────────────────────────────────────────────────────────
 
-    def _build_ui(self):
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-        self._build_header()
-        self._build_body()
-        self._build_footer()
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-    def _build_header(self):
-        header = ctk.CTkFrame(self, fg_color=T.BG_HEADER, corner_radius=0)
-        header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(2, weight=1)
+        root.addWidget(self._build_header())
+        root.addWidget(self._build_body(), 1)
+        root.addWidget(self._build_footer())
 
-        # Brand
-        ctk.CTkLabel(
-            header, text="●",
-            font=T.FONT_SUBTITLE, text_color=T.BTN_PRIMARY,
-        ).grid(row=0, column=0, padx=(20, 8), pady=14)
+    def _build_header(self) -> QWidget:
+        header = QFrame(self)
+        header.setObjectName("HeaderBar")
+        header.setFixedHeight(68)
+        lay = QHBoxLayout(header)
+        lay.setContentsMargins(24, 12, 24, 12)
+        lay.setSpacing(12)
 
-        ctk.CTkLabel(
-            header, text="Exam Kit",
-            font=T.FONT_TITLE, text_color=T.TEXT_PRIMARY,
-        ).grid(row=0, column=1, padx=(0, 20), pady=14, sticky="w")
+        # Brand logo (uses app icon) + title
+        self._logo_icon_lbl = QLabel(header)
+        self._logo_icon_lbl.setFixedSize(36, 36)
+        self._logo_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_file = T.resource_path("assets/examkit.ico")
+        if icon_file.is_file():
+            from PySide6.QtCore import QSize
+            from PySide6.QtGui import QIcon
+            pm = QIcon(str(icon_file)).pixmap(QSize(36, 36))
+            self._logo_icon_lbl.setPixmap(pm)
+        else:
+            self._logo_icon_lbl.setPixmap(T.svg_pixmap("check", str(T.get_tokens()["primary"]), size=24))
+        lay.addWidget(self._logo_icon_lbl)
 
-        # Search box
-        search_wrap = ctk.CTkFrame(
-            header, fg_color=T.BG_TOOLBAR, corner_radius=8,
-            border_width=1, border_color=T.BORDER_SUBTLE,
+        brand = QLabel("Exam Kit", header)
+        brand.setObjectName("BrandTitle")
+        lay.addWidget(brand)
+
+        lay.addStretch(1)
+
+        # Search box (~420px)
+        self._search_box = QFrame(header)
+        self._search_box.setObjectName("SearchBox")
+        self._search_box.setFixedHeight(42)
+        self._search_box.setMinimumWidth(260)
+        self._search_box.setMaximumWidth(420)
+        self._search_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._search_box.setProperty("focused", "false")
+
+        s_lay = QHBoxLayout(self._search_box)
+        s_lay.setContentsMargins(12, 0, 8, 0)
+        s_lay.setSpacing(8)
+
+        self._search_icon_lbl = QLabel(self._search_box)
+        self._search_icon_lbl.setFixedSize(16, 16)
+        s_lay.addWidget(self._search_icon_lbl)
+
+        self._search_input = QLineEdit(self._search_box)
+        self._search_input.setObjectName("SearchInput")
+        self._search_input.setPlaceholderText("Tìm bộ đề...")
+        self._search_input.textChanged.connect(self._on_search_changed)
+        self._search_input.installEventFilter(self)
+        s_lay.addWidget(self._search_input, 1)
+
+        self._clear_search_btn = QPushButton(self._search_box)
+        self._clear_search_btn.setObjectName("IconMiniBtn")
+        self._clear_search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_search_btn.setToolTip("Xóa tìm kiếm")
+        self._clear_search_btn.clicked.connect(lambda: self._search_input.clear())
+        self._clear_search_btn.hide()
+        s_lay.addWidget(self._clear_search_btn)
+
+        lay.addWidget(self._search_box, 2)
+        lay.addStretch(1)
+
+        # Theme button + Format guide button
+        self._theme_btn = SecondaryButton(
+            "",
+            parent=header,
+            icon_name="moon" if self._theme_mode == "light" else "sun",
+            icon_only=True,
         )
-        search_wrap.grid(row=0, column=2, pady=11, padx=(0, 12), sticky="ew")
-        search_wrap.columnconfigure(0, weight=1)
+        self._theme_btn.setToolTip("Đổi chế độ Sáng / Tối")
+        self._theme_btn.clicked.connect(self._toggle_theme)
+        lay.addWidget(self._theme_btn)
 
-        self._search_entry = ctk.CTkEntry(
-            search_wrap,
-            textvariable=self._search_var,
-            placeholder_text="🔍  Tìm kiếm file Markdown hoặc thư mục...",
-            placeholder_text_color=T.TEXT_PLACEHOLDER,
-            font=T.FONT_SMALL,
-            fg_color="transparent",
-            border_width=0,
-            text_color=T.TEXT_PRIMARY,
-            height=34,
+        self._guide_btn = SecondaryButton(
+            "Định dạng mẫu",
+            parent=header,
+            icon_name="help-circle",
+            compact=True,
         )
-        self._search_entry.grid(row=0, column=0, padx=(10, 4), sticky="ew")
-        self._search_var.trace_add("write", lambda *_: self._render_tree())
+        self._guide_btn.setMinimumHeight(40)
+        self._guide_btn.clicked.connect(self._open_format_guide)
+        lay.addWidget(self._guide_btn)
 
-        self._clear_search_btn = ctk.CTkButton(
-            search_wrap,
-            text="✕",
-            command=lambda: self._search_var.set(""),
-            fg_color="transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_MUTED,
-            font=T.FONT_SMALL_BOLD,
-            width=26,
-            height=26,
-            corner_radius=6,
-        )
-        self._clear_search_btn.grid(row=0, column=1, padx=(0, 4))
-        self._clear_search_btn.grid_remove()
+        self._sync_header_icons()
+        return header
 
-        # Theme toggle button (single square icon)
-        self._theme_btn = ctk.CTkButton(
-            header,
-            text=self._theme_icon(),
-            command=self._toggle_theme,
-            fg_color=T.BG_SECONDARY,
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            border_width=1,
-            border_color=T.BORDER_DEFAULT,
-            font=T.FONT_BODY,
-            corner_radius=8,
-            height=34,
-            width=34,
-        )
-        self._theme_btn.grid(row=0, column=3, padx=(0, 8), pady=12, sticky="e")
+    def eventFilter(self, obj, event) -> bool:
+        if obj is getattr(self, "_search_input", None):
+            et = event.type()
+            if et == event.Type.FocusIn:
+                self._search_box.setProperty("focused", "true")
+                repolish(self._search_box)
+            elif et == event.Type.FocusOut:
+                self._search_box.setProperty("focused", "false")
+                repolish(self._search_box)
+        return super().eventFilter(obj, event)
 
-        # Format guide button
-        ctk.CTkButton(
-            header,
-            text="❓  Định dạng mẫu",
-            command=self._open_format_guide,
-            font=T.FONT_SMALL,
-            fg_color=T.BG_SECONDARY,
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_SECONDARY,
-            border_width=1,
-            border_color=T.BORDER_DEFAULT,
-            corner_radius=8,
-            height=34,
-            width=132,
-        ).grid(row=0, column=4, padx=(0, 16), pady=12, sticky="e")
+    def _sync_header_icons(self) -> None:
+        t = T.get_tokens()
+        muted = str(t["muted"])
+        self._search_icon_lbl.setPixmap(T.svg_pixmap("search", muted, size=16))
+        self._clear_search_btn.setIcon(T.svg_icon("x", muted))
+        self._theme_btn.set_icon_name("moon" if self._theme_mode == "light" else "sun")
+        self._guide_btn.refresh_theme()
 
-    def _theme_icon(self, mode: Optional[str] = None) -> str:
-        cur = mode or self._theme_mode
-        return "☀" if cur == "dark" else "☾"
-
-    def _toggle_theme(self):
+    def _toggle_theme(self) -> None:
         next_mode = "light" if self._theme_mode == "dark" else "dark"
         self._theme_mode = next_mode
-        self._theme_btn.configure(text=self._theme_icon(next_mode))
         if self._on_theme_change is not None:
             self._on_theme_change(next_mode)
         else:
             T.save_theme_mode(next_mode)
-            ctk.set_appearance_mode(next_mode)
+            app = QGuiApplication.instance()
+            if app is not None:
+                T.apply_theme(app, next_mode)  # type: ignore[arg-type]
 
-    def on_theme_changed(self, mode: str):
+    def on_theme_changed(self, mode: str) -> None:
         self._theme_mode = mode
-        self._theme_btn.configure(text=self._theme_icon(mode))
+        self._sync_header_icons()
+        for btn in (self._import_btn, self._new_folder_btn, self._refresh_btn, self._start_btn):
+            btn.refresh_theme()
+        self._explorer_card.refresh_theme()
+        self._config_card.refresh_theme()
+        self._selected_card.refresh_theme()
+        self._banner_card.refresh_theme()
+        self._sync_row_icons()
+        self._render_breadcrumb()
 
-    def _build_body(self):
-        body = ctk.CTkFrame(self, fg_color=T.BG_PRIMARY, corner_radius=0)
-        body.grid(row=1, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=5)
-        body.columnconfigure(1, weight=2, minsize=275)
-        body.rowconfigure(0, weight=1)
+    def _build_body(self) -> QWidget:
+        body = QWidget(self)
+        lay = QHBoxLayout(body)
+        lay.setContentsMargins(24, 16, 24, 16)
+        lay.setSpacing(24)
 
-        self._build_explorer_panel(body)
-        self._build_config_panel(body)
+        lay.addWidget(self._build_explorer_panel(), 1)
+        lay.addWidget(self._build_config_panel(), 0)
+        return body
 
-    # ── Panel trái: File Explorer ─────────────────────────────────────────────
+    # ── Left Column: Explorer ─────────────────────────────────────────────────
 
-    def _build_explorer_panel(self, parent):
-        panel = ctk.CTkFrame(parent, fg_color=T.BG_SECONDARY, corner_radius=0)
-        panel.grid(row=0, column=0, sticky="nsew")
-        panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(3, weight=1)
+    def _build_explorer_panel(self) -> QWidget:
+        panel = QWidget(self)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(14)
 
-        # ── Toolbar hành động ──
-        toolbar = ctk.CTkFrame(panel, fg_color=T.BG_TOOLBAR, corner_radius=0, height=54)
-        toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(2, weight=1)
+        # Toolbar row
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(10)
 
-        AppButton(
-            toolbar,
-            text="📄+  Nhập file .md",
-            command=lambda: self._pick_and_import_files(self._current_folder),
-            style="primary",
-            width=148,
-            height=34,
-            font=T.FONT_SMALL_BOLD,
-        ).grid(row=0, column=0, padx=(16, 8), pady=10)
+        self._import_btn = PrimaryButton("Nhập file .md", parent=panel, icon_name="upload")
+        self._import_btn.clicked.connect(lambda: self._pick_and_import_files(self._current_folder))
+        toolbar.addWidget(self._import_btn)
 
-        AppButton(
-            toolbar,
-            text="📁+  Thư mục mới",
-            command=lambda: self._open_create_folder_dialog(self._current_folder),
-            style="secondary",
-            width=136,
-            height=34,
-            font=T.FONT_SMALL_BOLD,
-        ).grid(row=0, column=1, padx=(0, 8), pady=10)
+        self._new_folder_btn = SecondaryButton("Thư mục mới", parent=panel, icon_name="folder-plus")
+        self._new_folder_btn.clicked.connect(lambda: self._open_create_folder_dialog(self._current_folder))
+        toolbar.addWidget(self._new_folder_btn)
 
-        # Sắp xếp & làm mới bên phải toolbar
-        right_tools = ctk.CTkFrame(toolbar, fg_color="transparent")
-        right_tools.grid(row=0, column=3, padx=(0, 14), pady=10, sticky="e")
+        toolbar.addStretch(1)
 
-        self._sort_var = ctk.StringVar(
-            value=_SORT_KEY_TO_LABEL.get(self._sort_mode, "Tên (A → Z)")
+        self._sort_combo = ThemedComboBox(panel, leading_icon="list-filter")
+        self._sort_combo.setMinimumWidth(164)
+        self._sort_combo.setFixedHeight(40)
+        self._sort_combo.setStyleSheet("QComboBox { padding-left: 34px; }")
+        self._sort_combo.addItems(list(_SORT_OPTIONS.keys()))
+        default_label = _SORT_KEY_TO_LABEL.get(self._sort_mode, "Cũ nhất")
+        self._sort_combo.setCurrentText(default_label)
+        self._sort_combo.currentTextChanged.connect(self._on_sort_change)
+        toolbar.addWidget(self._sort_combo)
+
+        self._refresh_btn = SecondaryButton("", parent=panel, icon_name="refresh-cw", icon_only=True)
+        self._refresh_btn.setToolTip("Làm mới danh sách")
+        self._refresh_btn.clicked.connect(self._hard_refresh)
+        toolbar.addWidget(self._refresh_btn)
+
+        lay.addLayout(toolbar)
+
+        # Breadcrumb + Select All
+        bc_row = QHBoxLayout()
+        bc_row.setContentsMargins(2, 0, 4, 0)
+        bc_row.setSpacing(6)
+
+        self._breadcrumb_wrap = QWidget(panel)
+        self._breadcrumb_lay = QHBoxLayout(self._breadcrumb_wrap)
+        self._breadcrumb_lay.setContentsMargins(0, 0, 0, 0)
+        self._breadcrumb_lay.setSpacing(4)
+        bc_row.addWidget(self._breadcrumb_wrap, 1)
+
+        self._select_all_chk = QCheckBox("Chọn tất cả", panel)
+        self._select_all_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._select_all_chk.clicked.connect(self._toggle_select_all_visible)
+        bc_row.addWidget(self._select_all_chk, 0, Qt.AlignmentFlag.AlignRight)
+
+        lay.addLayout(bc_row)
+
+        # Banner (external file / pasted markdown)
+        self._banner_card = Card(panel, variant="banner", shadow=False)
+        b_lay = QHBoxLayout(self._banner_card)
+        b_lay.setContentsMargins(14, 10, 14, 10)
+        b_lay.setSpacing(10)
+        self._banner_lbl = QLabel("", self._banner_card)
+        self._banner_lbl.setObjectName("BodyLabel")
+        self._banner_lbl.setStyleSheet("font-weight: 600;")
+        b_lay.addWidget(self._banner_lbl, 1)
+        self._banner_action_btn = SecondaryButton("Lưu vào thư mục", parent=self._banner_card, icon_name="save", compact=True)
+        self._banner_action_btn.clicked.connect(self._on_banner_action)
+        self._banner_action_cb: Optional[Callable[[], None]] = None
+        b_lay.addWidget(self._banner_action_btn)
+        self._banner_card.hide()
+        lay.addWidget(self._banner_card)
+
+        # Explorer list inside a Card
+        self._explorer_card = Card(panel, variant="default", shadow=True)
+        card_lay = QVBoxLayout(self._explorer_card)
+        card_lay.setContentsMargins(0, 4, 0, 4)
+        card_lay.setSpacing(0)
+
+        self._explorer_scroll = QScrollArea(self._explorer_card)
+        self._explorer_scroll.setWidgetResizable(True)
+        self._explorer_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._explorer_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._explorer_list_host = QWidget()
+        self._explorer_list_host.setObjectName("ScrollContent")
+        self._explorer_list_lay = QVBoxLayout(self._explorer_list_host)
+        self._explorer_list_lay.setContentsMargins(0, 0, 0, 0)
+        self._explorer_list_lay.setSpacing(0)
+
+        self._explorer_scroll.setWidget(self._explorer_list_host)
+        card_lay.addWidget(self._explorer_scroll)
+
+        lay.addWidget(self._explorer_card, 1)
+        return panel
+
+    # ── Right Column: Config Card (340px, bottom-aligned button) ──────────────
+
+    def _build_config_panel(self) -> QWidget:
+        self._config_card = Card(self, variant="default", shadow=True)
+        self._config_card.setFixedWidth(340)
+        self._config_card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+
+        card_root = QVBoxLayout(self._config_card)
+        card_root.setContentsMargins(18, 16, 18, 16)
+        card_root.setSpacing(10)
+
+        heading = QLabel("Cấu hình", self._config_card)
+        heading.setObjectName("SectionHeading")
+        card_root.addWidget(heading)
+
+        # Scroll area holds config controls so BÀI ĐANG CHỌN & options never get squished
+        scroll = QScrollArea(self._config_card)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        scroll_host = QWidget()
+        scroll_host.setObjectName("ScrollContent")
+        outer = QVBoxLayout(scroll_host)
+        outer.setContentsMargins(0, 0, 2, 2)
+        outer.setSpacing(8)
+
+        # Selected testbank card (spacious & auto-expanding)
+        self._selected_card = Card(scroll_host, variant="soft", shadow=False)
+        self._selected_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        sel_lay = QVBoxLayout(self._selected_card)
+        sel_lay.setContentsMargins(16, 14, 16, 14)
+        sel_lay.setSpacing(7)
+
+        sel_micro = QLabel("BÀI ĐANG CHỌN", self._selected_card)
+        sel_micro.setObjectName("MicroLabel")
+        sel_lay.addWidget(sel_micro)
+
+        self._selected_title_lbl = QLabel("— Chưa chọn đề —", self._selected_card)
+        self._selected_title_lbl.setObjectName("BodyLabel")
+        self._selected_title_lbl.setStyleSheet("font-size: 16px; font-weight: 700; padding: 2px 0;")
+        self._selected_title_lbl.setWordWrap(True)
+        self._selected_title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        sel_lay.addWidget(self._selected_title_lbl)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(8)
+        self._selected_sub_lbl = QLabel("Chọn 1 file .md để bắt đầu", self._selected_card)
+        self._selected_sub_lbl.setObjectName("MutedLabel")
+        self._selected_sub_lbl.setWordWrap(True)
+        meta_row.addWidget(self._selected_sub_lbl, 1)
+
+        self._mode_chip = Badge("", variant="primary", parent=self._selected_card)
+        self._mode_chip.hide()
+        meta_row.addWidget(self._mode_chip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        sel_lay.addLayout(meta_row)
+
+        self._clear_multi_btn = QPushButton("✕ Bỏ chọn nhiều bộ đề", self._selected_card)
+        self._clear_multi_btn.setObjectName("LinkButton")
+        self._clear_multi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_multi_btn.clicked.connect(self._clear_checked_files)
+        self._clear_multi_btn.hide()
+        sel_lay.addWidget(self._clear_multi_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self._error_lbl = QLabel("", self._selected_card)
+        self._error_lbl.setObjectName("ErrorLabel")
+        self._error_lbl.setWordWrap(True)
+        self._error_lbl.hide()
+        sel_lay.addWidget(self._error_lbl)
+
+        outer.addWidget(self._selected_card)
+
+        # Mixed mode picker (chỉ hiện khi đề có cả TN và TL)
+        self._mode_picker_wrap = QWidget(scroll_host)
+        mp_lay = QVBoxLayout(self._mode_picker_wrap)
+        mp_lay.setContentsMargins(0, 2, 0, 2)
+        mp_lay.setSpacing(5)
+        mp_lbl = QLabel("CHẾ ĐỘ LÀM BÀI", self._mode_picker_wrap)
+        mp_lbl.setObjectName("MicroLabel")
+        mp_lay.addWidget(mp_lbl)
+        self._mode_seg = Segmented(
+            ["Trắc nghiệm", "Tự luận"],
+            default="Trắc nghiệm",
+            on_change=self._on_mode_override_change,
+            parent=self._mode_picker_wrap,
         )
-        self._sort_menu = AppOptionMenu(
-            right_tools,
-            variable=self._sort_var,
-            values=list(_SORT_OPTIONS.keys()),
-            command=self._on_sort_change,
-            fg_color=T.BG_CARD,
-            button_color=T.BTN_NEUTRAL,
-            button_hover_color=T.BG_HOVER,
-            dropdown_fg_color=T.BG_SECONDARY,
-            dropdown_hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            dropdown_text_color=T.TEXT_PRIMARY,
-            font=T.FONT_CAPTION,
-            width=142,
-            height=30,
+        mp_lay.addWidget(self._mode_seg)
+        self._mode_picker_wrap.hide()
+        outer.addWidget(self._mode_picker_wrap)
+
+        # Switches
+        sw1_row = QHBoxLayout()
+        sw1_lbl = QLabel("Xáo trộn câu hỏi", scroll_host)
+        sw1_lbl.setObjectName("BodyLabel")
+        sw1_row.addWidget(sw1_lbl, 1)
+        self._shuffle_switch = Switch(scroll_host, checked=False)
+        sw1_row.addWidget(self._shuffle_switch)
+        outer.addLayout(sw1_row)
+
+        sw2_row = QHBoxLayout()
+        sw2_lbl = QLabel("Xáo trộn đáp án", scroll_host)
+        sw2_lbl.setObjectName("BodyLabel")
+        sw2_row.addWidget(sw2_lbl, 1)
+        self._shuffle_choices_switch = Switch(scroll_host, checked=False)
+        sw2_row.addWidget(self._shuffle_choices_switch)
+        outer.addLayout(sw2_row)
+
+        # Question count dropdown (compact)
+        limit_row = QHBoxLayout()
+        limit_row.setSpacing(10)
+        limit_lbl = QLabel("Số lượng câu", scroll_host)
+        limit_lbl.setObjectName("BodyLabel")
+        limit_row.addWidget(limit_lbl, 1)
+
+        self._limit_combo = ThemedComboBox(scroll_host)
+        self._limit_combo.setFixedSize(128, 30)
+        self._limit_combo.addItems([*list(_LIMIT_CHOICES.keys()), _CUSTOM_LIMIT_LABEL])
+        self._limit_combo.setCurrentText("50 câu")
+        self._limit_combo.currentTextChanged.connect(self._on_limit_menu_change)
+        limit_row.addWidget(self._limit_combo)
+        outer.addLayout(limit_row)
+
+        # Custom question count row (compact)
+        self._custom_limit_wrap = QWidget(scroll_host)
+        cl_lay = QHBoxLayout(self._custom_limit_wrap)
+        cl_lay.setContentsMargins(0, 0, 0, 0)
+        cl_lay.setSpacing(8)
+        cl_lbl = QLabel("Nhập số câu", self._custom_limit_wrap)
+        cl_lbl.setObjectName("MutedLabel")
+        cl_lay.addWidget(cl_lbl, 1)
+
+        self._custom_limit_entry = QLineEdit(self._custom_limit_wrap)
+        self._custom_limit_entry.setObjectName("TextInput")
+        self._custom_limit_entry.setPlaceholderText("VD: 15")
+        self._custom_limit_entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._custom_limit_entry.setFixedSize(72, 30)
+        self._custom_limit_entry.textChanged.connect(self._on_limit_text_change)
+        cl_lay.addWidget(self._custom_limit_entry)
+
+        self._limit_total_lbl = QLabel("", self._custom_limit_wrap)
+        self._limit_total_lbl.setObjectName("MutedLabel")
+        cl_lay.addWidget(self._limit_total_lbl)
+        self._custom_limit_wrap.hide()
+        outer.addWidget(self._custom_limit_wrap)
+
+        self._limit_err_lbl = QLabel("", scroll_host)
+        self._limit_err_lbl.setObjectName("ErrorLabel")
+        self._limit_err_lbl.setWordWrap(True)
+        self._limit_err_lbl.hide()
+        outer.addWidget(self._limit_err_lbl)
+
+        # Exam mode segmented control
+        em_lbl = QLabel("HÌNH THỨC", scroll_host)
+        em_lbl.setObjectName("MicroLabel")
+        outer.addWidget(em_lbl)
+
+        self._exam_mode_seg = Segmented(
+            ["Ôn tập", "Kiểm tra"],
+            default="Ôn tập",
+            on_change=self._on_exam_mode_change,
+            parent=scroll_host,
         )
-        self._sort_menu.pack(side="left", padx=(0, 6))
+        outer.addWidget(self._exam_mode_seg)
 
-        ctk.CTkButton(
-            right_tools,
-            text="↻",
-            command=self._hard_refresh,
-            fg_color="transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_SECONDARY,
-            font=T.FONT_BODY_BOLD,
-            width=30,
-            height=28,
-            corner_radius=6,
-        ).pack(side="left")
-
-        # ── Thanh Breadcrumb vị trí thư mục đang chọn ──
-        self._breadcrumb_bar = ctk.CTkFrame(panel, fg_color=T.BG_BREADCRUMB, corner_radius=0)
-        self._breadcrumb_bar.grid(row=1, column=0, sticky="ew")
-
-        # ── Banner trạng thái đặc biệt (file ngoài workspace / dán trực tiếp) ──
-        self._banner_frame = ctk.CTkFrame(
-            panel,
-            fg_color=T.BG_BANNER,
-            corner_radius=8,
-            border_width=1,
-            border_color=T.BORDER_BANNER,
+        self._exam_mode_hint = QLabel(
+            "Ẩn đáp án & điểm, chỉ hiển thị sau khi nộp",
+            scroll_host,
         )
-        self._banner_frame.grid(row=2, column=0, sticky="ew", padx=14, pady=(10, 4))
-        self._banner_frame.columnconfigure(0, weight=1)
+        self._exam_mode_hint.setObjectName("MutedLabel")
+        self._exam_mode_hint.setWordWrap(True)
+        self._exam_mode_hint.hide()
+        outer.addWidget(self._exam_mode_hint)
 
-        self._banner_lbl = ctk.CTkLabel(
-            self._banner_frame,
-            text="",
-            font=T.FONT_SMALL_BOLD,
-            text_color=T.TEXT_BANNER,
-            anchor="w",
-        )
-        self._banner_lbl.grid(row=0, column=0, padx=12, pady=8, sticky="w")
+        # Time limit (chỉ hiện khi chọn Kiểm tra, compact)
+        self._exam_time_wrap = QWidget(scroll_host)
+        et_lay = QVBoxLayout(self._exam_time_wrap)
+        et_lay.setContentsMargins(0, 0, 0, 0)
+        et_lay.setSpacing(6)
 
-        self._banner_action_btn = ctk.CTkButton(
-            self._banner_frame,
-            text="",
-            fg_color=T.BTN_BANNER,
-            hover_color=T.BTN_BANNER_HOVER,
-            text_color=T.BTN_PRIMARY_TEXT,
-            font=T.FONT_SMALL,
-            corner_radius=6,
-            width=120,
-            height=26,
-        )
-        self._banner_action_btn.grid(row=0, column=1, padx=(0, 8), pady=6)
-        self._banner_frame.grid_remove()
+        t_row = QHBoxLayout()
+        t_lbl = QLabel("Thời gian", self._exam_time_wrap)
+        t_lbl.setObjectName("MutedLabel")
+        t_row.addWidget(t_lbl, 1)
 
-        # ── Danh sách dạng File Explorer ──
-        self._explorer_list = ctk.CTkScrollableFrame(
-            panel,
-            fg_color="transparent",
-            corner_radius=0,
-            scrollbar_button_color=T.BG_SCROLLBAR,
-            scrollbar_button_hover_color=T.BTN_PRIMARY,
-        )
-        self._explorer_list.grid(row=3, column=0, sticky="nsew", padx=8, pady=(6, 10))
-        self._explorer_list.columnconfigure(0, weight=1)
+        self._time_combo = ThemedComboBox(self._exam_time_wrap)
+        self._time_combo.setFixedSize(128, 30)
+        self._time_combo.addItems([*list(_TIME_LIMIT_CHOICES.keys()), _CUSTOM_TIME_LABEL])
+        self._time_combo.setCurrentText("Không giới hạn")
+        self._time_combo.currentTextChanged.connect(self._on_time_menu_change)
+        t_row.addWidget(self._time_combo)
+        et_lay.addLayout(t_row)
 
-    # ── Panel phải: CẤU HÌNH ─────────────────────────────────────────────────
+        self._custom_time_wrap = QWidget(self._exam_time_wrap)
+        ct_lay = QHBoxLayout(self._custom_time_wrap)
+        ct_lay.setContentsMargins(0, 0, 0, 0)
+        ct_lay.setSpacing(8)
+        ct_lbl = QLabel("Nhập số phút", self._custom_time_wrap)
+        ct_lbl.setObjectName("MutedLabel")
+        ct_lay.addWidget(ct_lbl, 1)
 
-    def _build_config_panel(self, parent):
-        panel = ctk.CTkFrame(parent, fg_color=T.BG_PRIMARY, corner_radius=0)
-        panel.grid(row=0, column=1, sticky="nsew")
-        panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
+        self._custom_time_entry = QLineEdit(self._custom_time_wrap)
+        self._custom_time_entry.setObjectName("TextInput")
+        self._custom_time_entry.setPlaceholderText("VD: 30")
+        self._custom_time_entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._custom_time_entry.setFixedSize(72, 30)
+        self._custom_time_entry.textChanged.connect(self._on_time_text_change)
+        ct_lay.addWidget(self._custom_time_entry)
 
-        ctk.CTkLabel(
-            panel, text="CẤU HÌNH",
-            font=T.FONT_CAPTION_BOLD,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=16, pady=(16, 6), sticky="w")
+        ct_unit = QLabel("phút", self._custom_time_wrap)
+        ct_unit.setObjectName("MutedLabel")
+        ct_lay.addWidget(ct_unit)
+        self._custom_time_wrap.hide()
+        et_lay.addWidget(self._custom_time_wrap)
 
-        config_scroll = ctk.CTkScrollableFrame(
-            panel,
-            fg_color="transparent",
-            corner_radius=0,
-            scrollbar_button_color=T.BG_SCROLLBAR,
-            scrollbar_button_hover_color=T.BTN_PRIMARY,
-        )
-        config_scroll.grid(row=1, column=0, sticky="nsew")
-        config_scroll.columnconfigure(0, weight=1)
+        self._time_err_lbl = QLabel("", self._exam_time_wrap)
+        self._time_err_lbl.setObjectName("ErrorLabel")
+        self._time_err_lbl.setWordWrap(True)
+        self._time_err_lbl.hide()
+        et_lay.addWidget(self._time_err_lbl)
 
-        ctk.CTkLabel(
-            config_scroll, text="BÀI ĐANG CHỌN",
-            font=T.FONT_TINY_BOLD,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=16, pady=(4, 6), sticky="w")
+        self._exam_time_wrap.hide()
+        outer.addWidget(self._exam_time_wrap)
 
-        # Card bài đang chọn
-        self._selected_card = ctk.CTkFrame(
-            config_scroll, fg_color=T.BG_CARD, corner_radius=10,
-            border_width=1, border_color=T.BORDER_SUBTLE,
-        )
-        self._selected_card.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
-        self._selected_card.columnconfigure(0, weight=1)
+        outer.addStretch(1)
+        scroll.setWidget(scroll_host)
+        card_root.addWidget(scroll, 1)
 
-        self._selected_title_lbl = ctk.CTkLabel(
-            self._selected_card, text="— Chưa chọn đề —",
-            font=T.FONT_BODY_BOLD, text_color=T.TEXT_MUTED,
-            wraplength=180, justify="left", anchor="w",
-        )
-        self._selected_title_lbl.grid(row=0, column=0, padx=12, pady=(12, 2), sticky="ew")
-        bind_auto_wrap(self._selected_card, self._selected_title_lbl, horizontal_margin=32)
+        self._start_btn = PrimaryButton("Bắt đầu", parent=self._config_card, icon_name="play")
+        self._start_btn.setEnabled(False)
+        self._start_btn.clicked.connect(lambda: self._on_start_click())
+        card_root.addWidget(self._start_btn)
 
-        self._selected_sub_lbl = ctk.CTkLabel(
-            self._selected_card, text="Chọn 1 file .md trong Explorer để bắt đầu",
-            font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
-            wraplength=180, justify="left", anchor="w",
-        )
-        self._selected_sub_lbl.grid(row=1, column=0, padx=12, pady=(0, 8), sticky="ew")
-        bind_auto_wrap(self._selected_card, self._selected_sub_lbl, horizontal_margin=32)
+        return self._config_card
 
-        chip_row = ctk.CTkFrame(self._selected_card, fg_color="transparent")
-        chip_row.grid(row=2, column=0, padx=12, pady=(0, 10), sticky="ew")
-        chip_row.columnconfigure(0, weight=1)
+    def _build_footer(self) -> QWidget:
+        footer = QFrame(self)
+        footer.setObjectName("FooterBar")
+        footer.setFixedHeight(36)
+        lay = QHBoxLayout(footer)
+        lay.setContentsMargins(24, 0, 24, 0)
+        lay.setSpacing(12)
 
-        self._mode_chip = ctk.CTkLabel(
-            chip_row, text="",
-            font=T.FONT_TINY_BOLD,
-            text_color=T.BTN_PRIMARY_TEXT,
-            fg_color="transparent", corner_radius=4,
-        )
-        self._mode_chip.grid(row=0, column=0, sticky="w")
+        left = QLabel(f"Thư mục làm việc: {self._workspace_root}", footer)
+        left.setObjectName("FooterText")
+        lay.addWidget(left, 1)
 
-        self._clear_multi_btn = ctk.CTkButton(
-            chip_row,
-            text="✕ Bỏ chọn",
-            command=self._clear_checked_files,
-            fg_color="transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_ERROR,
-            font=T.FONT_CAPTION,
-            width=72,
-            height=22,
-            corner_radius=5,
-        )
-        self._clear_multi_btn.grid(row=0, column=1, sticky="e")
-        self._clear_multi_btn.grid_remove()
-
-        self._error_lbl = ctk.CTkLabel(
-            self._selected_card, text="",
-            font=T.FONT_SMALL, text_color=T.TEXT_ERROR,
-            wraplength=180, justify="left", anchor="w",
-        )
-        self._error_lbl.grid(row=3, column=0, padx=12, pady=(0, 10), sticky="ew")
-        bind_auto_wrap(self._selected_card, self._error_lbl, horizontal_margin=32)
-        self._error_lbl.grid_remove()
-
-        # Chọn chế độ (khi đề hỗn hợp)
-        self._mode_picker_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
-        self._mode_picker_frame.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 12))
-        self._mode_picker_frame.columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            self._mode_picker_frame, text="CHẾ ĐỘ LÀM BÀI",
-            font=T.FONT_TINY_BOLD,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, pady=(0, 6), sticky="w")
-
-        self._mode_seg = ctk.CTkSegmentedButton(
-            self._mode_picker_frame,
-            values=["Trắc nghiệm", "Tự luận"],
-            command=self._on_mode_override_change,
-            fg_color=T.BG_CARD,
-            selected_color=T.BTN_PRIMARY,
-            selected_hover_color=T.BTN_PRIMARY_HOVER,
-            unselected_color=T.BG_CARD,
-            unselected_hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL_BOLD,
-        )
-        self._mode_seg.set("Trắc nghiệm")
-        self._mode_seg.grid(row=1, column=0, sticky="ew")
-        self._mode_picker_frame.grid_remove()
-
-        # ── TÙY CHỌN ──
-        ctk.CTkLabel(
-            config_scroll, text="TÙY CHỌN",
-            font=T.FONT_TINY_BOLD,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=3, column=0, padx=16, pady=(0, 8), sticky="w")
-
-        self._shuffle_var = ctk.BooleanVar(value=False)
-        ctk.CTkSwitch(
-            config_scroll,
-            text="Xáo trộn câu hỏi",
-            variable=self._shuffle_var,
-            font=T.FONT_BODY,
-            text_color=T.TEXT_PRIMARY,
-            fg_color=T.BG_SWITCH_TRACK,
-            progress_color=T.BTN_PRIMARY,
-            button_color=("#ffffff", "#ffffff"),
-            button_hover_color=("#f0f0f0", "#dddddd"),
-        ).grid(row=4, column=0, padx=16, pady=(0, 10), sticky="w")
-
-        self._shuffle_choices_var = ctk.BooleanVar(value=False)
-        self._shuffle_choices_switch = ctk.CTkSwitch(
-            config_scroll,
-            text="Xáo trộn đáp án",
-            variable=self._shuffle_choices_var,
-            font=T.FONT_BODY,
-            text_color=T.TEXT_PRIMARY,
-            fg_color=T.BG_SWITCH_TRACK,
-            progress_color=T.BTN_PRIMARY,
-            button_color=("#ffffff", "#ffffff"),
-            button_hover_color=("#f0f0f0", "#dddddd"),
-        )
-        self._shuffle_choices_switch.grid(row=5, column=0, padx=16, pady=(0, 14), sticky="w")
-
-        limit_row = ctk.CTkFrame(config_scroll, fg_color="transparent")
-        limit_row.grid(row=6, column=0, sticky="ew", padx=16, pady=(0, 4))
-        limit_row.columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            limit_row, text="Số lượng câu:",
-            font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY,
-        ).grid(row=0, column=0, padx=(0, 10), sticky="w")
-
-        self._limit_var = ctk.StringVar(value="50 câu")
-        self._limit_menu = AppOptionMenu(
-            limit_row,
-            variable=self._limit_var,
-            values=[*list(_LIMIT_CHOICES.keys()), _CUSTOM_LIMIT_LABEL],
-            command=self._on_limit_menu_change,
-            fg_color=T.BG_CARD,
-            button_color=T.BTN_NEUTRAL,
-            button_hover_color=T.BG_HOVER,
-            dropdown_fg_color=T.BG_SECONDARY,
-            dropdown_hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            dropdown_text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL,
-            width=116,
-            height=30,
-        )
-        self._limit_menu.grid(row=0, column=1, sticky="e")
-
-        # Ô nhập tự do khi chọn "Tùy chỉnh"
-        self._custom_limit_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
-        self._custom_limit_frame.grid(row=7, column=0, sticky="ew", padx=16, pady=(2, 4))
-        self._custom_limit_frame.columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            self._custom_limit_frame, text="Nhập số câu:",
-            font=T.FONT_CAPTION, text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
-
-        custom_wrap = ctk.CTkFrame(self._custom_limit_frame, fg_color="transparent")
-        custom_wrap.grid(row=0, column=1, sticky="e")
-
-        self._custom_limit_var = ctk.StringVar(value="")
-        self._custom_limit_entry = ctk.CTkEntry(
-            custom_wrap,
-            textvariable=self._custom_limit_var,
-            placeholder_text="VD: 15",
-            placeholder_text_color=T.TEXT_PLACEHOLDER,
-            fg_color=T.BG_INPUT,
-            border_color=T.BORDER_DEFAULT,
-            text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL_BOLD,
-            width=74,
-            height=30,
-            justify="center",
-        )
-        self._custom_limit_entry.pack(side="left")
-        self._custom_limit_var.trace_add("write", lambda *_: self._on_limit_text_change())
-
-        self._limit_total_lbl = ctk.CTkLabel(
-            custom_wrap,
-            text="",
-            font=T.FONT_SMALL,
-            text_color=T.TEXT_MUTED,
-        )
-        self._limit_total_lbl.pack(side="left", padx=(6, 0))
-        self._custom_limit_frame.grid_remove()
-
-        self._limit_err_lbl = ctk.CTkLabel(
-            config_scroll,
-            text="",
-            font=T.FONT_CAPTION,
-            text_color=T.TEXT_ERROR,
-            wraplength=180,
-            justify="left",
-            anchor="w",
-        )
-        self._limit_err_lbl.grid(row=8, column=0, padx=16, pady=(0, 6), sticky="ew")
-        bind_auto_wrap(config_scroll, self._limit_err_lbl, horizontal_margin=40)
-        self._limit_err_lbl.grid_remove()
-
-        # ── HÌNH THỨC LÀM BÀI (Ôn tập / Kiểm tra) ──
-        exam_frame = ctk.CTkFrame(config_scroll, fg_color="transparent")
-        exam_frame.grid(row=9, column=0, sticky="ew", padx=16, pady=(6, 10))
-        exam_frame.columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            exam_frame, text="HÌNH THỨC",
-            font=T.FONT_TINY_BOLD,
-            text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, pady=(0, 6), sticky="w")
-
-        self._exam_mode_seg = ctk.CTkSegmentedButton(
-            exam_frame,
-            values=["Ôn tập", "Kiểm tra"],
-            command=self._on_exam_mode_change,
-            fg_color=T.BG_CARD,
-            selected_color=T.BTN_PRIMARY,
-            selected_hover_color=T.BTN_PRIMARY_HOVER,
-            unselected_color=T.BG_CARD,
-            unselected_hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL_BOLD,
-        )
-        self._exam_mode_seg.set("Ôn tập")
-        self._exam_mode_seg.grid(row=1, column=0, sticky="ew")
-
-        self._exam_mode_hint = ctk.CTkLabel(
-            exam_frame,
-            text="Hiện đáp án và giải thích ngay sau mỗi câu.",
-            font=T.FONT_CAPTION,
-            text_color=T.TEXT_MUTED,
-            wraplength=180,
-            justify="left",
-            anchor="w",
-        )
-        self._exam_mode_hint.grid(row=2, column=0, pady=(6, 0), sticky="ew")
-        bind_auto_wrap(exam_frame, self._exam_mode_hint, horizontal_margin=8)
-
-        # Thời gian làm bài (CHỈ hiển thị khi chọn chế độ Kiểm tra)
-        self._exam_time_frame = ctk.CTkFrame(exam_frame, fg_color="transparent")
-        self._exam_time_frame.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self._exam_time_frame.columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            self._exam_time_frame, text="Thời gian:",
-            font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY,
-        ).grid(row=0, column=0, padx=(0, 10), sticky="w")
-
-        self._time_var = ctk.StringVar(value="Không giới hạn")
-        self._time_menu = AppOptionMenu(
-            self._exam_time_frame,
-            variable=self._time_var,
-            values=[*list(_TIME_LIMIT_CHOICES.keys()), _CUSTOM_TIME_LABEL],
-            command=self._on_time_menu_change,
-            fg_color=T.BG_CARD,
-            button_color=T.BTN_NEUTRAL,
-            button_hover_color=T.BG_HOVER,
-            dropdown_fg_color=T.BG_SECONDARY,
-            dropdown_hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            dropdown_text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL,
-            width=136,
-            height=30,
-        )
-        self._time_menu.grid(row=0, column=1, sticky="e")
-
-        self._custom_time_frame = ctk.CTkFrame(self._exam_time_frame, fg_color="transparent")
-        self._custom_time_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        self._custom_time_frame.columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            self._custom_time_frame, text="Nhập số phút:",
-            font=T.FONT_CAPTION, text_color=T.TEXT_MUTED,
-        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
-
-        custom_time_wrap = ctk.CTkFrame(self._custom_time_frame, fg_color="transparent")
-        custom_time_wrap.grid(row=0, column=1, sticky="e")
-
-        self._custom_time_var = ctk.StringVar(value="")
-        self._custom_time_entry = ctk.CTkEntry(
-            custom_time_wrap,
-            textvariable=self._custom_time_var,
-            placeholder_text="VD: 20",
-            placeholder_text_color=T.TEXT_PLACEHOLDER,
-            fg_color=T.BG_INPUT,
-            border_color=T.BORDER_DEFAULT,
-            text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL_BOLD,
-            width=74,
-            height=30,
-            justify="center",
-        )
-        self._custom_time_entry.pack(side="left")
-        self._custom_time_var.trace_add("write", lambda *_: self._on_time_text_change())
-
-        ctk.CTkLabel(
-            custom_time_wrap,
-            text="phút",
-            font=T.FONT_SMALL,
-            text_color=T.TEXT_MUTED,
-        ).pack(side="left", padx=(6, 0))
-        self._custom_time_frame.grid_remove()
-
-        self._time_err_lbl = ctk.CTkLabel(
-            self._exam_time_frame,
-            text="",
-            font=T.FONT_CAPTION,
-            text_color=T.TEXT_ERROR,
-            wraplength=180,
-            justify="left",
-            anchor="w",
-        )
-        self._time_err_lbl.grid(row=2, column=0, columnspan=2, pady=(4, 0), sticky="ew")
-        bind_auto_wrap(self._exam_time_frame, self._time_err_lbl, horizontal_margin=12)
-        self._time_err_lbl.grid_remove()
-        self._exam_time_frame.grid_remove()
-
-        # Nút Bắt đầu (luôn ghim ở đáy panel phải)
-        self._start_btn = ctk.CTkButton(
-            panel,
-            text="▶  Bắt đầu",
-            command=self._on_start_click,
-            font=T.FONT_BODY_BOLD,
-            fg_color=T.BTN_DISABLED,
-            hover_color=T.BTN_DISABLED,
-            text_color=T.BTN_DISABLED_TEXT,
-            corner_radius=10,
-            height=48,
-            border_width=1,
-            border_color=T.BTN_DISABLED_BORDER,
-            state="disabled",
-        )
-        self._start_btn.grid(row=2, column=0, padx=12, pady=(8, 14), sticky="ew")
-
-    def _build_footer(self):
-        footer = ctk.CTkFrame(self, fg_color=T.BG_HEADER, corner_radius=0, height=30)
-        footer.grid(row=2, column=0, sticky="ew")
-        ctk.CTkLabel(
+        right = QLabel(
+            "Tick nhiều ô để gộp bộ đề · Chuột phải để thao tác · Double-click để làm ngay",
             footer,
-            text=f"Thư mục làm việc: {self._workspace_root}",
-            font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
-        ).pack(side="left", padx=16, pady=6)
-        ctk.CTkLabel(
-            footer,
-            text="Tick nhiều ô (hoặc Ctrl+Click) để gộp bộ đề · Chuột phải để thao tác · Double-click để làm ngay",
-            font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
-        ).pack(side="right", padx=16, pady=6)
+        )
+        right.setObjectName("FooterText")
+        lay.addWidget(right, 0, Qt.AlignmentFlag.AlignRight)
+        return footer
 
     # ── Metadata Cache ────────────────────────────────────────────────────────
 
@@ -897,14 +825,18 @@ class HomeView(ctk.CTkFrame):
 
     # ── Explorer Navigation & Rendering ──────────────────────────────────────
 
-    def _hard_refresh(self):
+    def _on_search_changed(self, text: str) -> None:
+        self._clear_search_btn.setVisible(bool(text.strip()))
+        self._render_tree()
+
+    def _hard_refresh(self) -> None:
         self._info_cache.clear()
         self._refresh_tree()
         if self._selected_file and self._selected_file.is_file():
             self._inspect_and_apply_file(self._selected_file)
 
-    def _on_sort_change(self, label: str):
-        self._sort_mode = _SORT_OPTIONS.get(label, "name_asc")
+    def _on_sort_change(self, label: str) -> None:
+        self._sort_mode = _SORT_OPTIONS.get(label, T.DEFAULT_SORT_MODE)
         T.save_sort_mode(self._sort_mode)
         self._tree_nodes = sort_workspace_nodes(self._tree_nodes, sort_by=self._sort_mode)
         self._render_tree()
@@ -927,37 +859,40 @@ class HomeView(ctk.CTkFrame):
             files.sort(key=lambda n: (_file_q_count(n), natural_sort_key(n.name)))
         return dirs + files
 
-    def _refresh_tree(self):
+    def _refresh_tree(self) -> None:
         if not self._current_folder.exists() or not _is_inside(self._current_folder, self._workspace_root):
             self._current_folder = self._workspace_root
         self._tree_nodes = scan_workspace(self._workspace_root, sort_by=self._sort_mode)
         self._render_breadcrumb()
         self._render_tree()
 
-    def _render_breadcrumb(self):
-        for w in self._breadcrumb_bar.winfo_children():
-            w.destroy()
+    def _clear_layout(self, layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
-        ctk.CTkLabel(
-            self._breadcrumb_bar,
-            text="Vị trí:",
-            font=T.FONT_CAPTION,
-            text_color=T.TEXT_MUTED,
-        ).pack(side="left", padx=(14, 6), pady=4)
+    def _render_breadcrumb(self) -> None:
+        self._clear_layout(self._breadcrumb_lay)
+        t = T.get_tokens()
+        muted = str(t["muted"])
+
+        lbl = QLabel("Vị trí", self._breadcrumb_wrap)
+        lbl.setObjectName("MutedLabel")
+        self._breadcrumb_lay.addWidget(lbl)
+
+        sep0 = QLabel(self._breadcrumb_wrap)
+        sep0.setPixmap(T.svg_pixmap("chevron-right", muted, size=14))
+        self._breadcrumb_lay.addWidget(sep0)
 
         root_active = self._current_folder.resolve() == self._workspace_root
-        ctk.CTkButton(
-            self._breadcrumb_bar,
-            text="🏠 Thư mục gốc",
-            command=lambda: self._open_folder(self._workspace_root),
-            fg_color=T.BG_CARD if root_active else "transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY if root_active else T.TEXT_SECONDARY,
-            font=T.FONT_SMALL_BOLD if root_active else T.FONT_SMALL,
-            height=24,
-            width=10,
-            corner_radius=5,
-        ).pack(side="left", pady=4)
+        root_btn = QPushButton("Thư mục gốc", self._breadcrumb_wrap)
+        root_btn.setObjectName("BreadcrumbBtn")
+        root_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        root_btn.setProperty("active", "true" if root_active else "false")
+        root_btn.clicked.connect(lambda: self._open_folder(self._workspace_root))
+        self._breadcrumb_lay.addWidget(root_btn)
 
         if not root_active:
             try:
@@ -969,55 +904,33 @@ class HomeView(ctk.CTkFrame):
             for idx, part in enumerate(rel_parts):
                 acc = acc / part
                 is_last = idx == len(rel_parts) - 1
-                ctk.CTkLabel(
-                    self._breadcrumb_bar,
-                    text="›",
-                    font=T.FONT_SMALL_BOLD,
-                    text_color=T.TEXT_MUTED,
-                ).pack(side="left", padx=3)
+                sep = QLabel(self._breadcrumb_wrap)
+                sep.setPixmap(T.svg_pixmap("chevron-right", muted, size=14))
+                self._breadcrumb_lay.addWidget(sep)
 
                 target = acc
-                ctk.CTkButton(
-                    self._breadcrumb_bar,
-                    text=part,
-                    command=lambda p=target: self._open_folder(p),
-                    fg_color=T.BG_CARD if is_last else "transparent",
-                    hover_color=T.BG_HOVER,
-                    text_color=T.TEXT_PRIMARY if is_last else T.TEXT_SECONDARY,
-                    font=T.FONT_SMALL_BOLD if is_last else T.FONT_SMALL,
-                    height=24,
-                    width=10,
-                    corner_radius=5,
-                ).pack(side="left", pady=4)
+                btn = QPushButton(part, self._breadcrumb_wrap)
+                btn.setObjectName("BreadcrumbBtn")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setProperty("active", "true" if is_last else "false")
+                btn.clicked.connect(lambda _=False, p=target: self._open_folder(p))
+                self._breadcrumb_lay.addWidget(btn)
 
-        self._select_all_btn = ctk.CTkButton(
-            self._breadcrumb_bar,
-            text="☑ Chọn tất cả",
-            command=self._toggle_select_all_visible,
-            fg_color="transparent",
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_SECONDARY,
-            font=T.FONT_CAPTION,
-            height=24,
-            width=96,
-            corner_radius=5,
-        )
-        self._select_all_btn.pack(side="right", padx=(6, 12), pady=4)
-        self._sync_select_all_button()
+        self._breadcrumb_lay.addStretch(1)
 
-    def _open_folder(self, folder: Path):
+    def _open_folder(self, folder: Path) -> None:
         target = folder.resolve()
         if not target.is_dir() or not _is_inside(target, self._workspace_root):
             target = self._workspace_root
         self._current_folder = target
         self._selected_folder = None
-        if self._search_var.get().strip():
-            self._search_var.set("")
+        if self._search_input.text().strip():
+            self._search_input.clear()
             return
         self._render_breadcrumb()
         self._render_tree()
 
-    def _go_up_folder(self):
+    def _go_up_folder(self) -> None:
         if self._current_folder.resolve() == self._workspace_root:
             return
         self._open_folder(self._current_folder.parent)
@@ -1043,11 +956,10 @@ class HomeView(ctk.CTkFrame):
         q = query.strip().lower()
         if not q:
             return []
-
         matched_dirs: List[WorkspaceNode] = []
         matched_files: List[WorkspaceNode] = []
 
-        def _walk(items: List[WorkspaceNode]):
+        def _walk(items: List[WorkspaceNode]) -> None:
             for node in items:
                 if q in node.name.lower():
                     if node.is_dir:
@@ -1060,21 +972,20 @@ class HomeView(ctk.CTkFrame):
         _walk(nodes)
         return matched_dirs + matched_files
 
-    def _render_tree(self):
-        for w in self._explorer_list.winfo_children():
-            w.destroy()
+    def _render_tree(self) -> None:
+        self._clear_layout(self._explorer_list_lay)
         self._folder_rows = {}
         self._file_rows = {}
+        self._folder_icons = []
+        self._file_icons = []
         self._highlighted_folder_key = None
         self._highlighted_file_keys = set()
-        self._file_check_vars = {}
+        self._file_checkboxes = {}
 
-        query = self._search_var.get().strip()
+        query = self._search_input.text().strip()
         if query:
-            self._clear_search_btn.grid()
             nodes = self._sort_display_nodes(self._search_flat_nodes(self._tree_nodes, query))
         else:
-            self._clear_search_btn.grid_remove()
             nodes = self._sort_display_nodes(self._get_current_folder_nodes())
 
         if not nodes:
@@ -1084,46 +995,44 @@ class HomeView(ctk.CTkFrame):
             elif at_root:
                 empty_msg = (
                     "Thư mục làm việc đang trống.\n"
-                    'Bấm "📁+ Thư mục mới" để tạo thư mục hoặc "📄+ Nhập file .md" để thêm đề ngay.'
+                    'Bấm "Thư mục mới" để tạo thư mục hoặc "Nhập file .md" để thêm đề.'
                 )
             else:
                 empty_msg = (
                     f'Thư mục "{self._current_folder.name}" đang trống.\n'
-                    'Bấm "📄+ Nhập file .md" để thêm đề vào đây hoặc "📁+ Thư mục mới" để tạo thư mục con.'
+                    'Bấm "Nhập file .md" để thêm đề vào đây hoặc "Thư mục mới" để tạo thư mục con.'
                 )
 
-            box = ctk.CTkFrame(
-                self._explorer_list, fg_color=T.BG_ROW, corner_radius=10,
-                border_width=1, border_color=T.BORDER_SUBTLE,
-            )
-            box.pack(fill="x", padx=8, pady=12)
-            ctk.CTkLabel(
-                box,
-                text=empty_msg,
-                font=T.FONT_SMALL,
-                text_color=T.TEXT_MUTED,
-                justify="left",
-                anchor="w",
-            ).pack(padx=16, pady=(18, 12 if (not query and not at_root) else 18), anchor="w")
+            empty_wrap = QWidget(self._explorer_list_host)
+            e_lay = QVBoxLayout(empty_wrap)
+            e_lay.setContentsMargins(24, 32, 24, 24)
+            e_lay.setSpacing(14)
+
+            msg_lbl = QLabel(empty_msg, empty_wrap)
+            msg_lbl.setObjectName("MutedLabel")
+            msg_lbl.setWordWrap(True)
+            e_lay.addWidget(msg_lbl)
 
             if not query and not at_root:
-                AppButton(
-                    box,
-                    text="⬅  Quay lại thư mục cha",
-                    command=self._go_up_folder,
-                    style="secondary",
-                    width=185,
-                    height=32,
-                    font=T.FONT_SMALL_BOLD,
-                ).pack(padx=16, pady=(0, 16), anchor="w")
+                back_btn = SecondaryButton("Quay lại thư mục cha", parent=empty_wrap, icon_name="arrow-left", compact=True)
+                back_btn.clicked.connect(self._go_up_folder)
+                e_lay.addWidget(back_btn, 0, Qt.AlignmentFlag.AlignLeft)
+
+            self._explorer_list_lay.addWidget(empty_wrap)
+            self._explorer_list_lay.addStretch(1)
+            self._sync_select_all_button()
             return
 
         is_search = bool(query)
-        for node in nodes:
+        total = len(nodes)
+        for idx, node in enumerate(nodes):
+            is_last = idx == total - 1
             if node.is_dir:
-                self._render_folder_row(node, show_location=is_search)
+                self._render_folder_row(node, show_location=is_search, is_last=is_last)
             else:
-                self._render_file_row(node, show_location=is_search)
+                self._render_file_row(node, show_location=is_search, is_last=is_last)
+
+        self._explorer_list_lay.addStretch(1)
         self._sync_select_all_button()
 
     def _relative_parent_label(self, path: Path) -> str:
@@ -1136,73 +1045,177 @@ class HomeView(ctk.CTkFrame):
         except ValueError:
             return ""
 
-    def _render_folder_row(self, node: WorkspaceNode, show_location: bool = False):
+    def _render_folder_row(
+        self,
+        node: WorkspaceNode,
+        show_location: bool = False,
+        is_last: bool = False,
+    ) -> None:
         key = _path_key(node.path)
         is_selected = self._selected_folder is not None and _path_key(self._selected_folder) == key
+        t = T.get_tokens()
 
-        row = ctk.CTkFrame(
-            self._explorer_list,
-            fg_color=T.BG_ROW_SELECTED if is_selected else T.BG_FOLDER_ROW,
-            corner_radius=7,
-            border_width=1,
-            border_color=T.BTN_PRIMARY if is_selected else T.BORDER_SUBTLE,
-            cursor="hand2",
-        )
-        row.pack(fill="x", padx=4, pady=3)
-        row.columnconfigure(2, weight=1)
+        row = _ExplorerRow(is_last=is_last, parent=self._explorer_list_host)
+        row.set_selected(is_selected)
         self._folder_rows[key] = row
         if is_selected:
             self._highlighted_folder_key = key
 
-        icon = ctk.CTkLabel(
-            row,
-            text="📁",
-            font=T.FONT_BODY,
-            width=24,
-        )
-        icon.grid(row=0, column=0, padx=(12, 8), pady=8)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(16, 0, 18, 0)
+        lay.setSpacing(12)
+
+        # Spacer matching checkbox column width so folder icon aligns nicely
+        lay.addSpacing(26)
+
+        icon_box = QFrame(row)
+        icon_box.setObjectName("FolderIconBox")
+        icon_box.setFixedSize(30, 30)
+        ib_lay = QHBoxLayout(icon_box)
+        ib_lay.setContentsMargins(0, 0, 0, 0)
+        icon_lbl = QLabel(icon_box)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_lbl.setPixmap(T.svg_pixmap("folder", str(t["folder"]), size=16))
+        ib_lay.addWidget(icon_lbl)
+        self._folder_icons.append(icon_lbl)
+        lay.addWidget(icon_box)
 
         display_name = node.name
         if show_location:
             loc = self._relative_parent_label(node.path)
             if loc:
-                display_name = f"{node.name}   ({loc})"
+                display_name = f"{node.name}  ({loc})"
 
-        name_lbl = ctk.CTkLabel(
-            row,
-            text=display_name,
-            font=T.FONT_BODY_BOLD,
-            text_color=T.TEXT_PRIMARY,
-            anchor="w",
+        name_lbl = QLabel(display_name, row)
+        name_lbl.setObjectName("BodyLabel")
+        name_lbl.setStyleSheet("font-weight: 600;")
+        lay.addWidget(name_lbl, 1)
+
+        count_text = f"{node.file_count} mục" if node.file_count else "trống"
+        cnt_lbl = QLabel(count_text, row)
+        cnt_lbl.setObjectName("MutedLabel")
+        lay.addWidget(cnt_lbl)
+
+        row.clicked.connect(lambda _m, p=node.path: self._highlight_folder_row(p))
+        row.double_clicked.connect(lambda p=node.path: self._open_folder(p))
+        row.right_clicked.connect(
+            lambda pos, p=node.path: (self._highlight_folder_row(p), self._show_folder_context_menu(pos, p))
         )
-        name_lbl.grid(row=0, column=1, padx=(0, 8), pady=8, sticky="w")
 
-        count_lbl = ctk.CTkLabel(
-            row,
-            text=f" {node.file_count} mục " if node.file_count else " trống ",
-            font=T.FONT_TINY,
-            text_color=T.TEXT_SECONDARY,
-            fg_color=T.BTN_NEUTRAL,
-            corner_radius=4,
+        self._explorer_list_lay.addWidget(row)
+
+    def _render_file_row(
+        self,
+        node: WorkspaceNode,
+        show_location: bool = False,
+        is_last: bool = False,
+    ) -> None:
+        key = _path_key(node.path)
+        is_checked = key in self._checked_files
+        is_selected = is_checked or (
+            not self._checked_files
+            and self._pasted_markdown is None
+            and self._selected_file is not None
+            and _path_key(self._selected_file) == key
         )
-        count_lbl.grid(row=0, column=2, padx=(0, 12), pady=8, sticky="e")
+        t = T.get_tokens()
 
-        def _click(e=None, p=node.path):
-            self._highlight_folder_row(p)
+        info, _err = self._get_cached_info(node.path)
+        if info is not None:
+            short_badge, _full, badge_variant = _mode_badge_meta(info)
+            meta_text = f"{info.total_count} câu"
+        else:
+            short_badge, badge_variant = "LỖI", "bad"
+            meta_text = ""
 
-        def _double_click(e=None, p=node.path):
-            self._open_folder(p)
+        row = _ExplorerRow(is_last=is_last, parent=self._explorer_list_host)
+        row.set_selected(is_selected)
+        self._file_rows[key] = row
+        if is_selected:
+            self._highlighted_file_keys.add(key)
 
-        def _right_click(e, p=node.path):
-            self._highlight_folder_row(p)
-            self._show_folder_context_menu(e, p)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(16, 0, 18, 0)
+        lay.setSpacing(12)
 
-        for widget in (row, icon, name_lbl, count_lbl):
-            widget.bind("<Button-1>", _click)
-            widget.bind("<Double-Button-1>", _double_click)
-            widget.bind("<Button-3>", _right_click)
+        chk = QCheckBox(row)
+        chk.setChecked(is_checked)
+        chk.setEnabled(info is not None)
+        chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        chk.clicked.connect(lambda checked, p=node.path: self._set_file_checked(p, checked))
+        self._file_checkboxes[key] = chk
+        lay.addWidget(chk)
 
-    def _highlight_folder_row(self, folder_path: Path):
+        icon_box = QFrame(row)
+        icon_box.setObjectName("FileIconBox")
+        icon_box.setFixedSize(30, 30)
+        fb_lay = QHBoxLayout(icon_box)
+        fb_lay.setContentsMargins(0, 0, 0, 0)
+        icon_lbl = QLabel(icon_box)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        icon_lbl.setPixmap(T.svg_pixmap("file-text", str(t["primary"]), size=16))
+        fb_lay.addWidget(icon_lbl)
+        self._file_icons.append(icon_lbl)
+        lay.addWidget(icon_box)
+
+        display_name = node.name
+        if show_location:
+            loc = self._relative_parent_label(node.path)
+            if loc:
+                display_name = f"{node.name}  ({loc})"
+
+        name_lbl = QLabel(display_name, row)
+        name_lbl.setObjectName("BodyLabel")
+        if is_selected:
+            name_lbl.setStyleSheet("font-weight: 600;")
+        lay.addWidget(name_lbl, 1)
+
+        if meta_text:
+            cnt_lbl = QLabel(meta_text, row)
+            cnt_lbl.setObjectName("MutedLabel")
+            lay.addWidget(cnt_lbl)
+
+        badge = Badge(short_badge, variant=badge_variant, parent=row)
+        lay.addWidget(badge)
+
+        def _on_click(mods, p=node.path) -> None:
+            if mods & Qt.KeyboardModifier.ControlModifier:
+                self._toggle_file_checked(p)
+            else:
+                self._checked_files.clear()
+                self._sync_all_checkbox_vars()
+                self._select_file(p)
+
+        def _on_double_click(p=node.path) -> None:
+            self._checked_files.clear()
+            self._sync_all_checkbox_vars()
+            self._select_file(p)
+            if self._selected_info is not None:
+                self._on_start_click()
+
+        def _on_right_click(pos, p=node.path) -> None:
+            if len(self._checked_files) >= 2 and _path_key(p) in self._checked_files:
+                self._show_multi_context_menu(pos)
+            else:
+                self._checked_files.clear()
+                self._sync_all_checkbox_vars()
+                self._select_file(p)
+                self._show_file_context_menu(pos, p)
+
+        row.clicked.connect(_on_click)
+        row.double_clicked.connect(_on_double_click)
+        row.right_clicked.connect(_on_right_click)
+
+        self._explorer_list_lay.addWidget(row)
+
+    def _sync_row_icons(self) -> None:
+        t = T.get_tokens()
+        for lbl in self._folder_icons:
+            lbl.setPixmap(T.svg_pixmap("folder", str(t["folder"]), size=16))
+        for lbl in self._file_icons:
+            lbl.setPixmap(T.svg_pixmap("file-text", str(t["primary"]), size=16))
+
+    def _highlight_folder_row(self, folder_path: Path) -> None:
         self._selected_folder = folder_path.resolve()
         target_key = _path_key(self._selected_folder)
         prev_key = self._highlighted_folder_key
@@ -1212,15 +1225,11 @@ class HomeView(ctk.CTkFrame):
             if k is None:
                 continue
             row = self._folder_rows.get(k)
-            if row is not None and row.winfo_exists():
-                active = k == target_key
-                row.configure(
-                    fg_color=T.BG_ROW_SELECTED if active else T.BG_FOLDER_ROW,
-                    border_color=T.BTN_PRIMARY if active else T.BORDER_SUBTLE,
-                )
+            if row is not None:
+                row.set_selected(k == target_key)
         self._highlighted_folder_key = target_key
 
-    def _highlight_file_row(self, file_path: Optional[Path]):
+    def _highlight_file_row(self, file_path: Optional[Path]) -> None:
         if self._checked_files:
             active_keys = set(self._checked_files.keys())
         elif file_path is not None:
@@ -1230,326 +1239,127 @@ class HomeView(ctk.CTkFrame):
         changed_keys = self._highlighted_file_keys ^ active_keys
         for k in changed_keys:
             row = self._file_rows.get(k)
-            if row is not None and row.winfo_exists():
-                active = k in active_keys
-                row.configure(
-                    fg_color=T.BG_ROW_SELECTED if active else T.BG_ROW,
-                    border_color=T.BTN_PRIMARY if active else T.BORDER_SUBTLE,
-                )
+            if row is not None:
+                row.set_selected(k in active_keys)
         self._highlighted_file_keys = active_keys
 
-    def _render_file_row(self, node: WorkspaceNode, show_location: bool = False):
-        key = _path_key(node.path)
-        is_checked = key in self._checked_files
-        is_selected = is_checked or (
-            not self._checked_files
-            and self._pasted_markdown is None
-            and self._selected_file is not None
-            and _path_key(self._selected_file) == key
-        )
+    # ── Context Menus ─────────────────────────────────────────────────────────
 
-        info, _err = self._get_cached_info(node.path)
-        if info is not None:
-            short_badge, _full, badge_bg, badge_fg = _mode_badge_meta(info)
-            meta_text = f"{info.total_count} câu"
-        else:
-            short_badge, badge_bg, badge_fg = "LỖI", T.BADGE_ERROR_BG, T.BADGE_ERROR_FG
-            meta_text = ""
+    def _show_folder_context_menu(self, global_pos, folder_path: Path) -> None:
+        menu = QMenu(self)
+        t = T.get_tokens()
+        ink = str(t["ink"])
+        bad = str(t["bad"])
 
-        row = ctk.CTkFrame(
-            self._explorer_list,
-            fg_color=T.BG_ROW_SELECTED if is_selected else T.BG_ROW,
-            corner_radius=7,
-            border_width=1,
-            border_color=T.BTN_PRIMARY if is_selected else T.BORDER_SUBTLE,
-            cursor="hand2",
-        )
-        row.pack(fill="x", padx=4, pady=3)
-        row.columnconfigure(2, weight=1)
-        self._file_rows[key] = row
-        if is_selected:
-            self._highlighted_file_keys.add(key)
+        act_open = QAction(T.svg_icon("folder", ink), "Mở thư mục", menu)
+        act_open.triggered.connect(lambda: self._open_folder(folder_path))
+        menu.addAction(act_open)
 
-        chk_var = ctk.BooleanVar(value=is_checked)
-        self._file_check_vars[key] = chk_var
-        chk = ctk.CTkCheckBox(
-            row,
-            text="",
-            variable=chk_var,
-            command=lambda p=node.path: self._on_file_checkbox_toggle(p),
-            width=22,
-            height=22,
-            checkbox_width=18,
-            checkbox_height=18,
-            corner_radius=4,
-            border_width=2,
-            fg_color=T.BTN_PRIMARY,
-            hover_color=T.BTN_PRIMARY_HOVER,
-            border_color=T.BORDER_DEFAULT,
-            state="normal" if info is not None else "disabled",
-        )
-        chk.grid(row=0, column=0, padx=(10, 4), pady=8)
+        act_all = QAction(T.svg_icon("check", ink), "Chọn tất cả đề trong thư mục", menu)
+        act_all.triggered.connect(lambda: self._select_all_in_folder(folder_path))
+        menu.addAction(act_all)
 
-        icon = ctk.CTkLabel(
-            row,
-            text="📄",
-            font=T.FONT_SUBTITLE,
-            width=24,
-        )
-        icon.grid(row=0, column=1, padx=(0, 8), pady=8)
+        menu.addSeparator()
 
-        display_name = node.name
-        if show_location:
-            loc = self._relative_parent_label(node.path)
-            if loc:
-                display_name = f"{node.name}   ({loc})"
+        act_sub = QAction(T.svg_icon("folder-plus", ink), "Thư mục con mới", menu)
+        act_sub.triggered.connect(lambda: self._open_create_folder_dialog(folder_path))
+        menu.addAction(act_sub)
 
-        name_lbl = ctk.CTkLabel(
-            row,
-            text=display_name,
-            font=T.FONT_BODY_BOLD if is_selected else T.FONT_BODY,
-            text_color=T.TEXT_PRIMARY,
-            anchor="w",
-        )
-        name_lbl.grid(row=0, column=2, padx=(0, 8), pady=8, sticky="w")
+        act_imp = QAction(T.svg_icon("upload", ink), "Nhập file .md vào đây", menu)
+        act_imp.triggered.connect(lambda: self._pick_and_import_files(folder_path))
+        menu.addAction(act_imp)
 
-        # Badge số câu + loại đề
-        meta_wrap = ctk.CTkFrame(row, fg_color="transparent")
-        meta_wrap.grid(row=0, column=3, padx=(0, 12), pady=6, sticky="e")
+        menu.addSeparator()
 
-        if meta_text:
-            cnt_lbl = ctk.CTkLabel(
-                meta_wrap,
-                text=meta_text,
-                font=T.FONT_CAPTION,
-                text_color=T.TEXT_MUTED,
-            )
-            cnt_lbl.pack(side="left", padx=(0, 6))
-        else:
-            cnt_lbl = None
+        act_ren = QAction(T.svg_icon("edit-3", ink), "Đổi tên", menu)
+        act_ren.triggered.connect(lambda: self._open_rename_dialog(folder_path))
+        menu.addAction(act_ren)
 
-        badge_lbl = ctk.CTkLabel(
-            meta_wrap,
-            text=f" {short_badge} ",
-            font=T.FONT_TINY_BOLD,
-            text_color=badge_fg,
-            fg_color=badge_bg,
-            corner_radius=4,
-        )
-        badge_lbl.pack(side="left")
+        act_del = QAction(T.svg_icon("trash-2", bad), "Xóa thư mục", menu)
+        act_del.triggered.connect(lambda: self._confirm_delete(folder_path))
+        menu.addAction(act_del)
 
-        def _click(e=None, p=node.path):
-            if e is not None and (getattr(e, "state", 0) & 0x0004):
-                self._toggle_file_checked(p)
-            else:
-                self._checked_files.clear()
-                self._sync_all_checkbox_vars()
-                self._select_file(p)
+        menu.exec(global_pos)
 
-        def _double_click(e=None, p=node.path):
-            self._checked_files.clear()
-            self._sync_all_checkbox_vars()
-            self._select_file(p)
-            if self._selected_info is not None:
-                self._on_start_click()
-
-        def _right_click(e, p=node.path):
-            if len(self._checked_files) >= 2 and _path_key(p) in self._checked_files:
-                self._show_multi_context_menu(e)
-            else:
-                self._checked_files.clear()
-                self._sync_all_checkbox_vars()
-                self._select_file(p)
-                self._show_file_context_menu(e, p)
-
-        clickable = [row, icon, name_lbl, meta_wrap, badge_lbl]
-        if cnt_lbl is not None:
-            clickable.append(cnt_lbl)
-        for widget in clickable:
-            widget.bind("<Button-1>", _click)
-            widget.bind("<Double-Button-1>", _double_click)
-            widget.bind("<Button-3>", _right_click)
-
-    def _close_context_menu(self) -> None:
-        top = self.winfo_toplevel()
-        for seq, funcid in self._outside_click_bindings:
-            try:
-                top.unbind(seq, funcid)
-            except Exception:
-                pass
-        self._outside_click_bindings.clear()
-        if self._context_menu is not None:
-            try:
-                if self._context_menu.winfo_exists():
-                    self._context_menu.destroy()
-            except Exception:
-                pass
-            self._context_menu = None
-
-    def _show_popup_menu(
-        self,
-        event,
-        entries: List[Optional[Tuple[str, Callable, bool]]],
-    ) -> None:
-        """
-        Hiển thị menu chuột phải tùy biến (CTkToplevel) với cỡ chữ lớn và theme đồng bộ.
-        Mỗi phần tử trong entries là (label, callback, is_danger) hoặc None (đường kẻ phân cách).
-        """
-        self._close_context_menu()
-        self._context_menu_items = []
-
-        menu = ctk.CTkToplevel(self)
-        menu.overrideredirect(True)
-        menu.attributes("-topmost", True)
-        menu.configure(fg_color=T.BG_PRIMARY)
-
-        box = ctk.CTkFrame(
-            menu,
-            fg_color=T.BG_SECONDARY,
-            corner_radius=10,
-            border_width=1,
-            border_color=T.BORDER_DEFAULT,
-        )
-        box.pack(fill="both", expand=True)
-
-        for entry in entries:
-            if entry is None:
-                Divider(box, width=10).pack(fill="x", padx=10, pady=4)
-                continue
-            label, callback, is_danger = entry
-            self._context_menu_items.append(label)
-
-            def _run(cb=callback):
-                self._close_context_menu()
-                cb()
-
-            ctk.CTkButton(
-                box,
-                text=f" {label} ",
-                command=_run,
-                anchor="w",
-                font=T.FONT_MENU,
-                fg_color="transparent",
-                hover_color=T.BTN_CHOICE_WRONG if is_danger else T.BG_HOVER,
-                text_color=T.TEXT_ERROR if is_danger else T.TEXT_PRIMARY,
-                height=34,
-                width=10,
-                corner_radius=6,
-            ).pack(fill="x", padx=6, pady=2)
-
-        menu.update_idletasks()
-        req_w = menu.winfo_reqwidth()
-        req_h = menu.winfo_reqheight()
-        scr_w = menu.winfo_screenwidth()
-        scr_h = menu.winfo_screenheight()
-
-        x = min(max(0, event.x_root), max(0, scr_w - req_w - 8))
-        y = min(max(0, event.y_root), max(0, scr_h - req_h - 8))
-        tk.Toplevel.geometry(menu, f"{req_w}x{req_h}+{x}+{y}")
-        menu.focus_force()
-
-        menu.bind("<Escape>", lambda _e: self._close_context_menu())
-
-        def _on_focus_out(_e=None):
-            def _check():
-                if self._context_menu is None or not self._context_menu.winfo_exists():
-                    return
-                focused = self._context_menu.focus_get()
-                if focused is None or focused.winfo_toplevel() != self._context_menu:
-                    self._close_context_menu()
-
-            try:
-                menu.after(20, _check)
-            except Exception:
-                pass
-
-        menu.bind("<FocusOut>", _on_focus_out)
-
-        top = self.winfo_toplevel()
-
-        def _on_outside_click(ev):
-            if self._context_menu is None or not self._context_menu.winfo_exists():
-                return
-            try:
-                if ev.widget.winfo_toplevel() == self._context_menu:
-                    return
-            except Exception:
-                pass
-            self._close_context_menu()
-
-        for seq in ("<Button-1>", "<Button-3>"):
-            fid = top.bind(seq, _on_outside_click, add="+")
-            if fid:
-                self._outside_click_bindings.append((seq, fid))
-
-        self._context_menu = menu
-
-    def _show_folder_context_menu(self, event, folder_path: Path) -> None:
-        entries: List[Optional[Tuple[str, Callable, bool]]] = [
-            ("Mở thư mục", lambda p=folder_path: self._open_folder(p), False),
-            ("Chọn tất cả đề trong thư mục", lambda p=folder_path: self._select_all_in_folder(p), False),
-            None,
-            ("Thư mục con mới", lambda p=folder_path: self._open_create_folder_dialog(p), False),
-            ("Nhập file .md vào đây", lambda p=folder_path: self._pick_and_import_files(p), False),
-            None,
-            ("Đổi tên", lambda p=folder_path: self._open_rename_dialog(p), False),
-            ("🗑  Xóa thư mục", lambda p=folder_path: self._confirm_delete(p), True),
-        ]
-        self._show_popup_menu(event, entries)
-
-    def _show_multi_context_menu(self, event) -> None:
+    def _show_multi_context_menu(self, global_pos) -> None:
+        menu = QMenu(self)
+        t = T.get_tokens()
+        ink = str(t["ink"])
         cnt = len(self._checked_files)
-        entries: List[Optional[Tuple[str, Callable, bool]]] = []
         if self._selected_info is not None:
-            entries.extend([
-                (f"Ôn tập ({cnt} bộ đề)", lambda: self._on_start_click(exam_mode_override=False), False),
-                (f"Kiểm tra ({cnt} bộ đề)", lambda: self._on_start_click(exam_mode_override=True), False),
-                None,
-            ])
-        entries.append(("Bỏ chọn tất cả", self._clear_checked_files, False))
-        self._show_popup_menu(event, entries)
+            act_pr = QAction(T.svg_icon("play", ink), f"Ôn tập ({cnt} bộ đề)", menu)
+            act_pr.triggered.connect(lambda: self._on_start_click(exam_mode_override=False))
+            menu.addAction(act_pr)
 
-    def _show_file_context_menu(self, event, file_path: Path) -> None:
-        entries: List[Optional[Tuple[str, Callable, bool]]] = []
+            act_ex = QAction(T.svg_icon("clock", ink), f"Kiểm tra ({cnt} bộ đề)", menu)
+            act_ex.triggered.connect(lambda: self._on_start_click(exam_mode_override=True))
+            menu.addAction(act_ex)
+            menu.addSeparator()
+
+        act_clr = QAction(T.svg_icon("x", ink), "Bỏ chọn tất cả", menu)
+        act_clr.triggered.connect(self._clear_checked_files)
+        menu.addAction(act_clr)
+        menu.exec(global_pos)
+
+    def _show_file_context_menu(self, global_pos, file_path: Path) -> None:
+        menu = QMenu(self)
+        t = T.get_tokens()
+        ink = str(t["ink"])
+        bad = str(t["bad"])
+
         if self._selected_info is not None:
-            entries.extend([
-                ("Ôn tập", lambda: self._on_start_click(exam_mode_override=False), False),
-                ("Kiểm tra", lambda: self._on_start_click(exam_mode_override=True), False),
-                None,
-            ])
-        entries.extend([
-            ("Di chuyển", lambda p=file_path: self._open_move_dialog(p), False),
-            ("Đổi tên", lambda p=file_path: self._open_rename_dialog(p), False),
-            None,
-            ("🗑  Xóa file", lambda p=file_path: self._confirm_delete(p), True),
-        ])
-        self._show_popup_menu(event, entries)
+            act_pr = QAction(T.svg_icon("play", ink), "Ôn tập", menu)
+            act_pr.triggered.connect(lambda: self._on_start_click(exam_mode_override=False))
+            menu.addAction(act_pr)
+
+            act_ex = QAction(T.svg_icon("clock", ink), "Kiểm tra", menu)
+            act_ex.triggered.connect(lambda: self._on_start_click(exam_mode_override=True))
+            menu.addAction(act_ex)
+            menu.addSeparator()
+
+        act_mv = QAction(T.svg_icon("folder-input", ink), "Di chuyển", menu)
+        act_mv.triggered.connect(lambda: self._open_move_dialog(file_path))
+        menu.addAction(act_mv)
+
+        act_ren = QAction(T.svg_icon("edit-3", ink), "Đổi tên", menu)
+        act_ren.triggered.connect(lambda: self._open_rename_dialog(file_path))
+        menu.addAction(act_ren)
+
+        menu.addSeparator()
+
+        act_del = QAction(T.svg_icon("trash-2", bad), "Xóa file", menu)
+        act_del.triggered.connect(lambda: self._confirm_delete(file_path))
+        menu.addAction(act_del)
+
+        menu.exec(global_pos)
 
     # ── Selection Handlers ───────────────────────────────────────────────────
 
-    def _select_file(self, fpath: Path):
+    def _select_file(self, fpath: Path) -> None:
         resolved = fpath.resolve()
         self._pasted_markdown = None
-        self._banner_frame.grid_remove()
+        self._banner_card.hide()
         self._selected_file = resolved
         self._inspect_and_apply_file(resolved)
         self._highlight_file_row(resolved)
 
-    def _select_external_file(self, fpath: Path):
+    def _select_external_file(self, fpath: Path) -> None:
         resolved = fpath.resolve()
         self._pasted_markdown = None
         self._selected_file = resolved
         self._inspect_and_apply_file(resolved)
         self._highlight_file_row(None)
 
-        self._banner_lbl.configure(text=f"📎  Đang mở file ngoài: {resolved.name}")
-        self._banner_action_btn.configure(
-            text="📥 Lưu vào thư mục",
-            command=lambda p=resolved: self._save_external_file_to_workspace(p),
-        )
-        self._banner_frame.grid()
+        self._banner_lbl.setText(f"Đang mở file ngoài: {resolved.name}")
+        self._banner_action_btn.setText("Lưu vào thư mục")
+        self._banner_action_cb = lambda p=resolved: self._save_external_file_to_workspace(p)
+        self._banner_card.show()
 
-    def _save_external_file_to_workspace(self, external_path: Path):
+    def _on_banner_action(self) -> None:
+        if self._banner_action_cb is not None:
+            self._banner_action_cb()
+
+    def _save_external_file_to_workspace(self, external_path: Path) -> None:
         imported = import_files_to_folder(
             [external_path], self._current_folder, self._workspace_root
         )
@@ -1559,14 +1369,12 @@ class HomeView(ctk.CTkFrame):
 
     # ── File & Folder Actions ────────────────────────────────────────────────
 
-    def _pick_and_import_files(self, target_dir: Path):
-        paths = filedialog.askopenfilenames(
-            title="Chọn file đề Markdown để thêm vào thư mục",
-            filetypes=[
-                ("Markdown files", "*.md *.markdown"),
-                ("YAML test banks", "*.yaml *.yml"),
-                ("Tất cả file đề", "*.md *.markdown *.yaml *.yml"),
-            ],
+    def _pick_and_import_files(self, target_dir: Path) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Chọn file đề Markdown để thêm vào thư mục",
+            str(target_dir),
+            "Markdown files (*.md *.markdown);;YAML test banks (*.yaml *.yml);;Tất cả file đề (*.md *.markdown *.yaml *.yml)",
         )
         if not paths:
             return
@@ -1584,153 +1392,119 @@ class HomeView(ctk.CTkFrame):
         self._refresh_tree()
         self._select_file(imported[0])
 
-    def _create_sample_in_current_folder(self):
-        dest = save_markdown_to_folder(
-            self._current_folder,
-            "de_mau_trac_nghiem.md",
-            SAMPLE_MC_MARKDOWN,
-            root=self._workspace_root,
-        )
-        self._refresh_tree()
-        self._select_file(dest)
-
     def _format_rel_folder(self, folder: Path) -> str:
         if folder.resolve() == self._workspace_root:
             return "/ (Thư mục gốc)"
         rel = folder.resolve().relative_to(self._workspace_root)
         return "/ " + " / ".join(rel.parts)
 
-    def _open_create_folder_dialog(self, parent_dir: Path):
+    def _open_create_folder_dialog(self, parent_dir: Path) -> None:
         target_parent = parent_dir.resolve()
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Tạo thư mục mới")
-        dialog.geometry("430x235")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
-        dialog.columnconfigure(0, weight=1)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Tạo thư mục mới")
+        dlg.setFixedWidth(440)
 
-        ctk.CTkLabel(
-            dialog, text="Tạo thư mục mới",
-            font=T.FONT_HEADING, text_color=T.TEXT_PRIMARY, anchor="w",
-        ).grid(row=0, column=0, padx=20, pady=(18, 4), sticky="w")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
 
-        loc_lbl = ctk.CTkLabel(
-            dialog,
-            text=f"Vị trí:  {self._format_rel_folder(target_parent)}",
-            font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="w",
-        )
-        loc_lbl.grid(row=1, column=0, padx=20, pady=(0, 10), sticky="w")
+        title = QLabel("Tạo thư mục mới", dlg)
+        title.setObjectName("SectionHeading")
+        lay.addWidget(title)
 
-        entry = ctk.CTkEntry(
-            dialog,
-            placeholder_text="Nhập tên thư mục (VD: Giải tích, Chương 1, Ôn tập...)",
-            font=T.FONT_BODY,
-            fg_color=T.BG_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            text_color=T.TEXT_PRIMARY,
-            height=38,
-        )
-        entry.grid(row=2, column=0, padx=20, pady=(0, 6), sticky="ew")
+        loc_lbl = QLabel(f"Vị trí: {self._format_rel_folder(target_parent)}", dlg)
+        loc_lbl.setObjectName("MutedLabel")
+        lay.addWidget(loc_lbl)
 
-        at_root_var = ctk.BooleanVar(value=False)
+        entry = QLineEdit(dlg)
+        entry.setObjectName("TextInput")
+        entry.setPlaceholderText("Nhập tên thư mục (VD: Giải tích, Chương 1, Ôn tập...)")
+        lay.addWidget(entry)
+
+        at_root_chk: Optional[QCheckBox] = None
         if target_parent != self._workspace_root:
-            def _on_root_toggle():
-                chosen = self._workspace_root if at_root_var.get() else target_parent
-                loc_lbl.configure(text=f"Vị trí:  {self._format_rel_folder(chosen)}")
+            at_root_chk = QCheckBox("Tạo ở thư mục gốc thay vì thư mục đang chọn", dlg)
+            at_root_chk.toggled.connect(
+                lambda checked: loc_lbl.setText(
+                    f"Vị trí: {self._format_rel_folder(self._workspace_root if checked else target_parent)}"
+                )
+            )
+            lay.addWidget(at_root_chk)
 
-            ctk.CTkCheckBox(
-                dialog,
-                text="Tạo ở thư mục gốc thay vì thư mục đang chọn",
-                variable=at_root_var,
-                command=_on_root_toggle,
-                font=T.FONT_SMALL,
-                text_color=T.TEXT_SECONDARY,
-                fg_color=T.BTN_PRIMARY,
-                hover_color=T.BTN_PRIMARY_HOVER,
-            ).grid(row=3, column=0, padx=20, pady=(2, 4), sticky="w")
+        err_lbl = QLabel("", dlg)
+        err_lbl.setObjectName("ErrorLabel")
+        err_lbl.setWordWrap(True)
+        err_lbl.hide()
+        lay.addWidget(err_lbl)
 
-        err_lbl = ctk.CTkLabel(
-            dialog, text="", font=T.FONT_SMALL, text_color=T.TEXT_ERROR, anchor="w",
-        )
-        err_lbl.grid(row=4, column=0, padx=20, pady=(0, 6), sticky="w")
-
-        def _submit(e=None):
-            parent = self._workspace_root if at_root_var.get() else target_parent
+        def _submit() -> None:
+            parent = self._workspace_root if (at_root_chk and at_root_chk.isChecked()) else target_parent
             try:
-                new_dir = create_folder(parent, entry.get(), root=self._workspace_root)
+                new_dir = create_folder(parent, entry.text(), root=self._workspace_root)
             except Exception as exc:
-                err_lbl.configure(text=str(exc))
+                err_lbl.setText(str(exc))
+                err_lbl.show()
                 return
-            dialog.destroy()
+            dlg.accept()
             self._current_folder = parent.resolve()
             self._selected_folder = new_dir.resolve()
             self._refresh_tree()
 
-        entry.bind("<Return>", _submit)
-        entry.focus()
+        entry.returnPressed.connect(_submit)
 
-        btns = ctk.CTkFrame(dialog, fg_color="transparent")
-        btns.grid(row=5, column=0, padx=20, pady=(4, 16), sticky="e")
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = SecondaryButton("Hủy", parent=dlg, compact=True)
+        cancel_btn.clicked.connect(dlg.reject)
+        btns.addWidget(cancel_btn)
 
-        AppButton(
-            btns, text="Hủy", command=dialog.destroy,
-            style="neutral", width=86, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left", padx=(0, 8))
+        ok_btn = PrimaryButton("Tạo thư mục", parent=dlg, icon_name="check")
+        ok_btn.clicked.connect(_submit)
+        btns.addWidget(ok_btn)
+        lay.addLayout(btns)
 
-        AppButton(
-            btns, text="✓  Tạo thư mục", command=_submit,
-            style="primary", width=136, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left")
+        entry.setFocus()
+        dlg.exec()
 
-    def _open_rename_dialog(self, entry_path: Path):
+    def _open_rename_dialog(self, entry_path: Path) -> None:
         is_dir = entry_path.is_dir()
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Đổi tên thư mục" if is_dir else "Đổi tên file")
-        dialog.geometry("420x200")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
-        dialog.columnconfigure(0, weight=1)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Đổi tên thư mục" if is_dir else "Đổi tên file")
+        dlg.setFixedWidth(420)
 
-        ctk.CTkLabel(
-            dialog,
-            text="Đổi tên thư mục" if is_dir else "Đổi tên file đề",
-            font=T.FONT_HEADING, text_color=T.TEXT_PRIMARY, anchor="w",
-        ).grid(row=0, column=0, padx=20, pady=(18, 10), sticky="w")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
 
-        entry = ctk.CTkEntry(
-            dialog,
-            font=T.FONT_BODY,
-            fg_color=T.BG_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            text_color=T.TEXT_PRIMARY,
-            height=38,
-        )
-        entry.grid(row=1, column=0, padx=20, pady=(0, 6), sticky="ew")
-        entry.insert(0, entry_path.name)
-        entry.select_range(0, len(entry_path.name if is_dir else entry_path.stem))
+        title = QLabel("Đổi tên thư mục" if is_dir else "Đổi tên file đề", dlg)
+        title.setObjectName("SectionHeading")
+        lay.addWidget(title)
 
-        err_lbl = ctk.CTkLabel(
-            dialog, text="", font=T.FONT_SMALL, text_color=T.TEXT_ERROR, anchor="w",
-        )
-        err_lbl.grid(row=2, column=0, padx=20, pady=(0, 6), sticky="w")
+        entry = QLineEdit(entry_path.name, dlg)
+        entry.setObjectName("TextInput")
+        entry.setSelection(0, len(entry_path.name if is_dir else entry_path.stem))
+        lay.addWidget(entry)
 
-        def _submit(e=None):
+        err_lbl = QLabel("", dlg)
+        err_lbl.setObjectName("ErrorLabel")
+        err_lbl.setWordWrap(True)
+        err_lbl.hide()
+        lay.addWidget(err_lbl)
+
+        def _submit() -> None:
             old_key = _path_key(entry_path)
             was_selected = self._selected_file is not None and _path_key(self._selected_file) == old_key
             was_current = _path_key(self._current_folder) == old_key
             was_sel_folder = self._selected_folder is not None and _path_key(self._selected_folder) == old_key
 
             try:
-                new_path = rename_entry(entry_path, entry.get(), root=self._workspace_root)
+                new_path = rename_entry(entry_path, entry.text(), root=self._workspace_root)
             except Exception as exc:
-                err_lbl.configure(text=str(exc))
+                err_lbl.setText(str(exc))
+                err_lbl.show()
                 return
 
-            dialog.destroy()
+            dlg.accept()
             self._info_cache.pop(old_key, None)
             if old_key in self._checked_files:
                 self._checked_files.pop(old_key, None)
@@ -1747,23 +1521,23 @@ class HomeView(ctk.CTkFrame):
             if self._checked_files:
                 self._sync_multi_selection_card()
 
-        entry.bind("<Return>", _submit)
-        entry.focus()
+        entry.returnPressed.connect(_submit)
 
-        btns = ctk.CTkFrame(dialog, fg_color="transparent")
-        btns.grid(row=3, column=0, padx=20, pady=(4, 16), sticky="e")
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = SecondaryButton("Hủy", parent=dlg, compact=True)
+        cancel_btn.clicked.connect(dlg.reject)
+        btns.addWidget(cancel_btn)
 
-        AppButton(
-            btns, text="Hủy", command=dialog.destroy,
-            style="neutral", width=86, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left", padx=(0, 8))
+        ok_btn = PrimaryButton("Lưu tên mới", parent=dlg, icon_name="check")
+        ok_btn.clicked.connect(_submit)
+        btns.addWidget(ok_btn)
+        lay.addLayout(btns)
 
-        AppButton(
-            btns, text="✓  Lưu tên mới", command=_submit,
-            style="primary", width=130, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left")
+        entry.setFocus()
+        dlg.exec()
 
-    def _open_move_dialog(self, entry_path: Path):
+    def _open_move_dialog(self, entry_path: Path) -> None:
         all_folders = list_all_folders(self._workspace_root)
         valid_folders: List[Path] = []
         for f in all_folders:
@@ -1773,62 +1547,45 @@ class HomeView(ctk.CTkFrame):
                 continue
             valid_folders.append(f)
 
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Di chuyển file")
-        dialog.geometry("440x210")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
-        dialog.columnconfigure(0, weight=1)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Di chuyển file")
+        dlg.setFixedWidth(440)
 
-        ctk.CTkLabel(
-            dialog,
-            text=f'Di chuyển "{entry_path.name}"',
-            font=T.FONT_HEADING, text_color=T.TEXT_PRIMARY, anchor="w",
-        ).grid(row=0, column=0, padx=20, pady=(18, 6), sticky="w")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(12)
+
+        title = QLabel(f'Di chuyển "{entry_path.name}"', dlg)
+        title.setObjectName("SectionHeading")
+        title.setWordWrap(True)
+        lay.addWidget(title)
 
         if not valid_folders:
-            ctk.CTkLabel(
-                dialog,
-                text="Chưa có thư mục đích nào khác. Hãy tạo thêm thư mục trước.",
-                font=T.FONT_BODY, text_color=T.TEXT_SECONDARY, wraplength=390, justify="left",
-            ).grid(row=1, column=0, padx=20, pady=14, sticky="w")
-            AppButton(
-                dialog, text="Đóng", command=dialog.destroy,
-                style="primary", width=100, height=T.BTN_HEIGHT_SM,
-            ).grid(row=2, column=0, padx=20, pady=(6, 16), sticky="e")
+            msg = QLabel("Chưa có thư mục đích nào khác. Hãy tạo thêm thư mục trước.", dlg)
+            msg.setObjectName("MutedLabel")
+            msg.setWordWrap(True)
+            lay.addWidget(msg)
+            ok = PrimaryButton("Đóng", parent=dlg)
+            ok.clicked.connect(dlg.accept)
+            lay.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+            dlg.exec()
             return
 
+        lbl = QLabel("Chọn thư mục đích:", dlg)
+        lbl.setObjectName("MutedLabel")
+        lay.addWidget(lbl)
+
         label_to_path = {self._format_rel_folder(f): f for f in valid_folders}
-        labels = list(label_to_path.keys())
-        chosen_var = ctk.StringVar(value=labels[0])
+        combo = ThemedComboBox(dlg)
+        combo.addItems(list(label_to_path.keys()))
+        lay.addWidget(combo)
 
-        ctk.CTkLabel(
-            dialog, text="Chọn thư mục đích:",
-            font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="w",
-        ).grid(row=1, column=0, padx=20, pady=(4, 6), sticky="w")
-
-        AppOptionMenu(
-            dialog,
-            variable=chosen_var,
-            values=labels,
-            fg_color=T.BG_PRIMARY,
-            button_color=T.BTN_NEUTRAL,
-            button_hover_color=T.BG_HOVER,
-            dropdown_fg_color=T.BG_CARD,
-            text_color=T.TEXT_PRIMARY,
-            dropdown_text_color=T.TEXT_PRIMARY,
-            font=T.FONT_SMALL,
-            height=36,
-        ).grid(row=2, column=0, padx=20, pady=(0, 12), sticky="ew")
-
-        def _confirm_move():
-            target_dir = label_to_path[chosen_var.get()]
+        def _confirm_move() -> None:
+            target_dir = label_to_path[combo.currentText()]
             old_key = _path_key(entry_path)
             was_selected = self._selected_file is not None and _path_key(self._selected_file) == old_key
             new_path = move_entry(entry_path, target_dir, root=self._workspace_root)
-            dialog.destroy()
+            dlg.accept()
             self._info_cache.pop(old_key, None)
             if old_key in self._checked_files:
                 self._checked_files.pop(old_key, None)
@@ -1841,28 +1598,31 @@ class HomeView(ctk.CTkFrame):
             elif was_selected:
                 self._select_file(new_path)
 
-        btns = ctk.CTkFrame(dialog, fg_color="transparent")
-        btns.grid(row=3, column=0, padx=20, pady=(4, 16), sticky="e")
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = SecondaryButton("Hủy", parent=dlg, compact=True)
+        cancel_btn.clicked.connect(dlg.reject)
+        btns.addWidget(cancel_btn)
 
-        AppButton(
-            btns, text="Hủy", command=dialog.destroy,
-            style="neutral", width=86, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left", padx=(0, 8))
+        ok_btn = PrimaryButton("Di chuyển", parent=dlg, icon_name="folder-input")
+        ok_btn.clicked.connect(_confirm_move)
+        btns.addWidget(ok_btn)
+        lay.addLayout(btns)
+        dlg.exec()
 
-        AppButton(
-            btns, text="↗  Di chuyển", command=_confirm_move,
-            style="primary", width=126, height=T.BTN_HEIGHT_SM, font=T.FONT_SMALL_BOLD,
-        ).pack(side="left")
-
-    def _confirm_delete(self, entry_path: Path):
+    def _confirm_delete(self, entry_path: Path) -> None:
         is_dir = entry_path.is_dir()
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Xác nhận xóa")
-        dialog.geometry("400x185")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Xác nhận xóa")
+        dlg.setFixedWidth(410)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(14)
+
+        title = QLabel("Xác nhận xóa", dlg)
+        title.setObjectName("SectionHeading")
+        lay.addWidget(title)
 
         if is_dir:
             msg = (
@@ -1872,13 +1632,12 @@ class HomeView(ctk.CTkFrame):
         else:
             msg = f'Xóa vĩnh viễn file "{entry_path.name}"?'
 
-        ctk.CTkLabel(
-            dialog, text=msg,
-            font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-            wraplength=360, justify="center",
-        ).pack(pady=(24, 18), padx=20)
+        body = QLabel(msg, dlg)
+        body.setObjectName("BodyLabel")
+        body.setWordWrap(True)
+        lay.addWidget(body)
 
-        def _do_delete():
+        def _do_delete() -> None:
             old_key = _path_key(entry_path)
             sel_affected = (
                 self._selected_file is not None
@@ -1896,7 +1655,7 @@ class HomeView(ctk.CTkFrame):
             )
 
             delete_entry(entry_path, root=self._workspace_root)
-            dialog.destroy()
+            dlg.accept()
 
             self._info_cache.pop(old_key, None)
             removed_keys = [
@@ -1922,22 +1681,21 @@ class HomeView(ctk.CTkFrame):
                 self._reset_selected_card()
                 self._set_start_btn_disabled()
 
-        btns = ctk.CTkFrame(dialog, fg_color="transparent")
-        btns.pack()
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = SecondaryButton("Hủy", parent=dlg, compact=True)
+        cancel_btn.clicked.connect(dlg.reject)
+        btns.addWidget(cancel_btn)
 
-        AppButton(
-            btns, text="Hủy", command=dialog.destroy,
-            style="secondary", width=110, height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=0, padx=8)
-
-        AppButton(
-            btns, text="🗑  Xóa", command=_do_delete,
-            style="danger", width=110, height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=1, padx=8)
+        del_btn = PrimaryButton("Xóa", parent=dlg, icon_name="trash-2", danger=True)
+        del_btn.clicked.connect(_do_delete)
+        btns.addWidget(del_btn)
+        lay.addLayout(btns)
+        dlg.exec()
 
     # ── Paste Markdown & Format Guide Dialogs ────────────────────────────────
 
-    def _apply_pasted_markdown(self, text: str, title: str, start_immediately: bool = False):
+    def _apply_pasted_markdown(self, text: str, title: str, start_immediately: bool = False) -> None:
         self._selected_file = None
         self._pasted_markdown = text
         self._pasted_title = title.strip() or "Đề dán trực tiếp"
@@ -1947,14 +1705,10 @@ class HomeView(ctk.CTkFrame):
             self._selected_info = info
             self._selected_error = None
 
-            self._banner_lbl.configure(
-                text=f"📋  Nội dung dán trực tiếp: {info.title} ({info.total_count} câu)"
-            )
-            self._banner_action_btn.configure(
-                text="💾 Lưu thành .md",
-                command=lambda: self._save_pasted_to_current_folder(text, info.title),
-            )
-            self._banner_frame.grid()
+            self._banner_lbl.setText(f"Nội dung dán trực tiếp: {info.title} ({info.total_count} câu)")
+            self._banner_action_btn.setText("Lưu thành .md")
+            self._banner_action_cb = lambda: self._save_pasted_to_current_folder(text, info.title)
+            self._banner_card.show()
 
             self._apply_info_to_config_card(info, source_label="Dán trực tiếp")
             self._highlight_file_row(None)
@@ -1963,10 +1717,10 @@ class HomeView(ctk.CTkFrame):
         except Exception as exc:
             self._selected_info = None
             self._selected_error = str(exc)
-            self._banner_frame.grid_remove()
+            self._banner_card.hide()
             self._show_card_error(self._pasted_title, str(exc))
 
-    def _save_pasted_to_current_folder(self, text: str, suggested_name: str):
+    def _save_pasted_to_current_folder(self, text: str, suggested_name: str) -> None:
         safe_base = "".join(c if c.isalnum() or c in " -_()" else "_" for c in suggested_name).strip()
         filename = safe_base[:60] or "de_markdown"
         saved = save_markdown_to_folder(
@@ -1975,97 +1729,58 @@ class HomeView(ctk.CTkFrame):
         self._refresh_tree()
         self._select_file(saved)
 
-    def _open_paste_dialog(self):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Dán nội dung Markdown")
-        dialog.geometry("740x590")
-        dialog.minsize(600, 470)
-        dialog.configure(fg_color=T.BG_PRIMARY)
-        dialog.grab_set()
-        dialog.focus()
-        dialog.columnconfigure(0, weight=1)
-        dialog.rowconfigure(2, weight=1)
+    def _open_paste_dialog(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Dán nội dung Markdown")
+        dlg.resize(740, 590)
+        dlg.setMinimumSize(580, 460)
 
-        top = ctk.CTkFrame(dialog, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="ew", padx=20, pady=(16, 8))
-        top.columnconfigure(1, weight=1)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(10)
 
-        ctk.CTkLabel(
-            top, text="Tên file / bộ đề:",
-            font=T.FONT_SMALL_BOLD, text_color=T.TEXT_SECONDARY,
-        ).grid(row=0, column=0, padx=(0, 10))
+        top = QHBoxLayout()
+        lbl = QLabel("Tên file / bộ đề:", dlg)
+        lbl.setObjectName("BodyLabel")
+        lbl.setStyleSheet("font-weight: 600;")
+        top.addWidget(lbl)
 
-        title_entry = ctk.CTkEntry(
-            top,
-            placeholder_text="Tùy chọn — tự lấy từ # Tiêu đề nếu để trống",
-            font=T.FONT_BODY,
-            fg_color=T.BG_SECONDARY,
-            border_color=T.BORDER_DEFAULT,
-            text_color=T.TEXT_PRIMARY,
-            height=34,
-        )
-        title_entry.grid(row=0, column=1, sticky="ew")
+        title_entry = QLineEdit(dlg)
+        title_entry.setObjectName("TextInput")
+        title_entry.setPlaceholderText("Tùy chọn — tự lấy từ # Tiêu đề nếu để trống")
         if self._pasted_markdown:
-            title_entry.insert(0, self._pasted_title)
+            title_entry.setText(self._pasted_title)
+        top.addWidget(title_entry, 1)
+        lay.addLayout(top)
 
-        tpl_row = ctk.CTkFrame(dialog, fg_color="transparent")
-        tpl_row.grid(row=1, column=0, sticky="ew", padx=20, pady=(0, 8))
+        tpl_row = QHBoxLayout()
+        loc = QLabel(f"Thư mục lưu: {self._format_rel_folder(self._current_folder)}", dlg)
+        loc.setObjectName("MutedLabel")
+        tpl_row.addWidget(loc, 1)
 
-        ctk.CTkLabel(
-            tpl_row,
-            text=f"Thư mục lưu: {self._format_rel_folder(self._current_folder)}",
-            font=T.FONT_SMALL, text_color=T.TEXT_MUTED,
-        ).pack(side="left")
+        mc_tpl_btn = SecondaryButton("Mẫu Trắc nghiệm", parent=dlg, compact=True)
+        es_tpl_btn = SecondaryButton("Mẫu Tự luận", parent=dlg, compact=True)
+        tpl_row.addWidget(mc_tpl_btn)
+        tpl_row.addWidget(es_tpl_btn)
+        lay.addLayout(tpl_row)
 
-        textbox = ctk.CTkTextbox(
-            dialog,
-            font=T.FONT_MONO,
-            fg_color=T.BG_SECONDARY,
-            text_color=T.TEXT_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            border_width=1,
-            corner_radius=8,
-            wrap="word",
-        )
-        textbox.grid(row=2, column=0, sticky="nsew", padx=20, pady=(0, 8))
+        textbox = QPlainTextEdit(dlg)
+        textbox.setObjectName("CodeEditor")
         if self._pasted_markdown:
-            textbox.insert("0.0", self._pasted_markdown)
+            textbox.setPlainText(self._pasted_markdown)
+        lay.addWidget(textbox, 1)
 
-        def _insert_sample(sample: str):
-            textbox.delete("0.0", "end")
-            textbox.insert("0.0", sample)
-            _check_preview()
-
-        ctk.CTkButton(
-            tpl_row, text="Mẫu Tự luận",
-            command=lambda: _insert_sample(SAMPLE_ESSAY_MARKDOWN),
-            fg_color=T.BG_CARD, hover_color=T.BG_HOVER,
-            text_color=T.TEXT_WARNING, font=T.FONT_SMALL,
-            corner_radius=6, width=100, height=26,
-        ).pack(side="right", padx=(6, 0))
-
-        ctk.CTkButton(
-            tpl_row, text="Mẫu Trắc nghiệm",
-            command=lambda: _insert_sample(SAMPLE_MC_MARKDOWN),
-            fg_color=T.BG_CARD, hover_color=T.BG_HOVER,
-            text_color=T.BADGE_MC_FG, font=T.FONT_SMALL,
-            corner_radius=6, width=120, height=26,
-        ).pack(side="right")
-
-        status_lbl = ctk.CTkLabel(
-            dialog,
-            text="Dán nội dung đề Markdown rồi bấm 'Lưu vào thư mục' hoặc 'Làm bài ngay'.",
-            font=T.FONT_SMALL,
-            text_color=T.TEXT_SECONDARY,
-            wraplength=680,
-            justify="left",
-            anchor="w",
+        status_lbl = QLabel(
+            "Dán nội dung đề Markdown rồi bấm 'Lưu vào thư mục' hoặc 'Làm bài ngay'.",
+            dlg,
         )
-        status_lbl.grid(row=3, column=0, sticky="ew", padx=20, pady=(0, 8))
+        status_lbl.setObjectName("MutedLabel")
+        status_lbl.setWordWrap(True)
+        lay.addWidget(status_lbl)
 
         def _check_preview() -> Optional[TestBankInfo]:
-            raw = textbox.get("0.0", "end").strip()
-            custom_title = title_entry.get().strip() or "Đề dán trực tiếp"
+            raw = textbox.toPlainText().strip()
+            custom_title = title_entry.text().strip() or "Đề dán trực tiếp"
             try:
                 info = inspect_markdown_text(raw, default_title=custom_title)
                 parts = []
@@ -2073,77 +1788,72 @@ class HomeView(ctk.CTkFrame):
                     parts.append(f"{info.mc_count} câu trắc nghiệm")
                 if info.essay_count:
                     parts.append(f"{info.essay_count} câu tự luận")
-                status_lbl.configure(
-                    text=f'✓ Hợp lệ: "{info.title}" — ' + ", ".join(parts),
-                    text_color=T.TEXT_SUCCESS,
-                )
+                t = T.get_tokens()
+                status_lbl.setStyleSheet(f"color: {t['ok']}; font-weight: 600;")
+                status_lbl.setText(f'Hợp lệ: "{info.title}" — ' + ", ".join(parts))
                 return info
             except Exception as exc:
-                status_lbl.configure(text=f"✗ {exc}", text_color=T.TEXT_ERROR)
+                t = T.get_tokens()
+                status_lbl.setStyleSheet(f"color: {t['bad']}; font-weight: 600;")
+                status_lbl.setText(str(exc))
                 return None
 
-        def _save_to_folder():
+        def _insert_sample(sample: str) -> None:
+            textbox.setPlainText(sample)
+            _check_preview()
+
+        mc_tpl_btn.clicked.connect(lambda: _insert_sample(SAMPLE_MC_MARKDOWN))
+        es_tpl_btn.clicked.connect(lambda: _insert_sample(SAMPLE_ESSAY_MARKDOWN))
+
+        def _save_to_folder() -> None:
             info = _check_preview()
             if info is None:
                 return
-            raw = textbox.get("0.0", "end").strip()
-            fname = title_entry.get().strip() or info.title
-            dialog.destroy()
+            raw = textbox.toPlainText().strip()
+            fname = title_entry.text().strip() or info.title
+            dlg.accept()
             self._save_pasted_to_current_folder(raw, fname)
 
-        def _run_now():
+        def _run_now() -> None:
             info = _check_preview()
             if info is None:
                 return
-            raw = textbox.get("0.0", "end").strip()
-            custom_title = title_entry.get().strip() or info.title
-            dialog.destroy()
+            raw = textbox.toPlainText().strip()
+            custom_title = title_entry.text().strip() or info.title
+            dlg.accept()
             self._apply_pasted_markdown(raw, custom_title, start_immediately=True)
 
-        footer = ctk.CTkFrame(dialog, fg_color="transparent")
-        footer.grid(row=4, column=0, sticky="ew", padx=20, pady=(4, 16))
+        footer = QHBoxLayout()
+        chk_btn = SecondaryButton("Kiểm tra cú pháp", parent=dlg, compact=True)
+        chk_btn.clicked.connect(_check_preview)
+        footer.addWidget(chk_btn)
+        footer.addStretch(1)
 
-        AppButton(
-            footer, text="Kiểm tra cú pháp",
-            command=_check_preview,
-            style="neutral", width=135, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        ).pack(side="left")
+        save_btn = SecondaryButton("Lưu vào thư mục", parent=dlg, icon_name="save", compact=True)
+        save_btn.clicked.connect(_save_to_folder)
+        footer.addWidget(save_btn)
 
-        AppButton(
-            footer, text="▶  Làm bài ngay",
-            command=_run_now,
-            style="primary", width=145, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        ).pack(side="right", padx=(8, 0))
+        run_btn = PrimaryButton("Làm bài ngay", parent=dlg, icon_name="play")
+        run_btn.clicked.connect(_run_now)
+        footer.addWidget(run_btn)
+        lay.addLayout(footer)
 
-        AppButton(
-            footer, text="💾  Lưu vào thư mục",
-            command=_save_to_folder,
-            style="secondary", width=165, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        ).pack(side="right")
+        textbox.setFocus()
+        dlg.exec()
 
-        textbox.focus()
+    def _open_format_guide(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Hướng dẫn định dạng Markdown")
+        dlg.resize(700, 560)
+        dlg.setMinimumSize(560, 440)
 
-    def _open_format_guide(self):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Hướng dẫn định dạng Markdown")
-        dialog.geometry("680x540")
-        dialog.minsize(560, 440)
-        dialog.configure(fg_color=T.BG_PRIMARY)
-        dialog.grab_set()
-        dialog.focus()
-        dialog.columnconfigure(0, weight=1)
-        dialog.rowconfigure(1, weight=1)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(12)
 
-        ctk.CTkLabel(
-            dialog,
-            text="Định dạng file Markdown được hỗ trợ",
-            font=T.FONT_HEADING,
-            text_color=T.TEXT_PRIMARY,
-            anchor="w",
-        ).grid(row=0, column=0, padx=20, pady=(16, 8), sticky="w")
+        title = QLabel("Định dạng file Markdown được hỗ trợ", dlg)
+        title.setObjectName("SectionHeading")
+        lay.addWidget(title)
 
         guide_text = (
             "1. ĐỀ TRẮC NGHIỆM (tự động nhận diện khi có phương án A/B/C/D + Đáp án):\n"
@@ -2159,56 +1869,45 @@ class HomeView(ctk.CTkFrame):
             + SAMPLE_ESSAY_MARKDOWN.strip()
         )
 
-        box = ctk.CTkTextbox(
-            dialog,
-            font=T.FONT_MONO,
-            fg_color=T.BG_SECONDARY,
-            text_color=T.TEXT_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            border_width=1,
-            corner_radius=8,
-            wrap="word",
-        )
-        box.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 12))
-        box.insert("0.0", guide_text)
-        box.configure(state="disabled")
+        box = QPlainTextEdit(dlg)
+        box.setObjectName("CodeEditor")
+        box.setReadOnly(True)
+        box.setPlainText(guide_text)
+        lay.addWidget(box, 1)
 
-        footer = ctk.CTkFrame(dialog, fg_color="transparent")
-        footer.grid(row=2, column=0, sticky="ew", padx=20, pady=(0, 16))
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
 
-        def _copy(content: str, btn: ctk.CTkButton, orig_label: str):
-            dialog.clipboard_clear()
-            dialog.clipboard_append(content)
-            btn.configure(text="✓ Đã sao chép!")
-            dialog.after(1500, lambda: btn.configure(text=orig_label))
+        def _copy(content: str, btn: SecondaryButton, orig_label: str) -> None:
+            cb = QGuiApplication.clipboard()
+            if cb is not None:
+                cb.setText(content)
+            btn.setText("Đã sao chép!")
 
-        btn_mc = AppButton(
-            footer, text="Sao chép mẫu Trắc nghiệm",
-            style="secondary", width=190, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        )
-        btn_mc.configure(command=lambda: _copy(SAMPLE_MC_MARKDOWN, btn_mc, "Sao chép mẫu Trắc nghiệm"))
-        btn_mc.pack(side="left", padx=(0, 8))
+        btn_mc = SecondaryButton("Sao chép mẫu Trắc nghiệm", parent=dlg, compact=True)
+        btn_mc.clicked.connect(lambda: _copy(SAMPLE_MC_MARKDOWN, btn_mc, "Sao chép mẫu Trắc nghiệm"))
+        footer.addWidget(btn_mc)
 
-        btn_es = AppButton(
-            footer, text="Sao chép mẫu Tự luận",
-            style="secondary", width=165, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        )
-        btn_es.configure(command=lambda: _copy(SAMPLE_ESSAY_MARKDOWN, btn_es, "Sao chép mẫu Tự luận"))
-        btn_es.pack(side="left")
+        btn_es = SecondaryButton("Sao chép mẫu Tự luận", parent=dlg, compact=True)
+        btn_es.clicked.connect(lambda: _copy(SAMPLE_ESSAY_MARKDOWN, btn_es, "Sao chép mẫu Tự luận"))
+        footer.addWidget(btn_es)
 
-        AppButton(
-            footer, text="Đóng",
-            command=dialog.destroy,
-            style="primary", width=96, height=T.BTN_HEIGHT_SM,
-            font=T.FONT_SMALL_BOLD,
-        ).pack(side="right")
+        btn_paste = SecondaryButton("Dán Markdown trực tiếp", parent=dlg, icon_name="clipboard", compact=True)
+        btn_paste.clicked.connect(lambda: (dlg.accept(), self._open_paste_dialog()))
+        footer.addWidget(btn_paste)
+
+        footer.addStretch(1)
+
+        close_btn = PrimaryButton("Đóng", parent=dlg)
+        close_btn.clicked.connect(dlg.accept)
+        footer.addWidget(close_btn)
+        lay.addLayout(footer)
+        dlg.exec()
 
     # ── Config Card Logic ────────────────────────────────────────────────────
 
     def _visible_valid_file_paths(self) -> List[Path]:
-        query = self._search_var.get().strip()
+        query = self._search_input.text().strip()
         nodes = (
             self._search_flat_nodes(self._tree_nodes, query)
             if query
@@ -2222,39 +1921,32 @@ class HomeView(ctk.CTkFrame):
                     valid.append(node.path.resolve())
         return valid
 
-    def _sync_select_all_button(self):
-        btn = getattr(self, "_select_all_btn", None)
-        if btn is None or not btn.winfo_exists():
-            return
+    def _sync_select_all_button(self) -> None:
         valid = self._visible_valid_file_paths()
         if not valid:
-            btn.configure(text="☑ Chọn tất cả", state="disabled", text_color=T.BTN_DISABLED_TEXT)
+            self._select_all_chk.setEnabled(False)
+            self._select_all_chk.setChecked(False)
             return
         all_checked = all(_path_key(p) in self._checked_files for p in valid)
-        btn.configure(
-            text="☐ Bỏ chọn" if all_checked else "☑ Chọn tất cả",
-            state="normal",
-            text_color=T.TEXT_PRIMARY if all_checked else T.TEXT_SECONDARY,
-        )
+        self._select_all_chk.setEnabled(True)
+        self._select_all_chk.blockSignals(True)
+        self._select_all_chk.setChecked(all_checked)
+        self._select_all_chk.blockSignals(False)
 
-    def _sync_all_checkbox_vars(self):
-        for k, var in self._file_check_vars.items():
+    def _sync_all_checkbox_vars(self) -> None:
+        for k, chk in self._file_checkboxes.items():
             want = k in self._checked_files
-            if var.get() != want:
-                var.set(want)
+            if chk.isChecked() != want:
+                chk.blockSignals(True)
+                chk.setChecked(want)
+                chk.blockSignals(False)
         self._sync_select_all_button()
 
-    def _on_file_checkbox_toggle(self, fpath: Path):
-        key = _path_key(fpath)
-        var = self._file_check_vars.get(key)
-        want = var.get() if var is not None else (key not in self._checked_files)
-        self._set_file_checked(fpath, want)
-
-    def _toggle_file_checked(self, fpath: Path):
+    def _toggle_file_checked(self, fpath: Path) -> None:
         key = _path_key(fpath)
         self._set_file_checked(fpath, key not in self._checked_files)
 
-    def _set_file_checked(self, fpath: Path, checked: bool):
+    def _set_file_checked(self, fpath: Path, checked: bool) -> None:
         resolved = fpath.resolve()
         key = _path_key(resolved)
         if checked:
@@ -2262,7 +1954,7 @@ class HomeView(ctk.CTkFrame):
             if info is None:
                 return
             self._pasted_markdown = None
-            self._banner_frame.grid_remove()
+            self._banner_card.hide()
             self._checked_files[key] = resolved
         else:
             self._checked_files.pop(key, None)
@@ -2270,7 +1962,7 @@ class HomeView(ctk.CTkFrame):
         self._highlight_file_row(self._selected_file)
         self._sync_multi_selection_card()
 
-    def _toggle_select_all_visible(self):
+    def _toggle_select_all_visible(self) -> None:
         valid = self._visible_valid_file_paths()
         if not valid:
             return
@@ -2280,17 +1972,17 @@ class HomeView(ctk.CTkFrame):
                 self._checked_files.pop(_path_key(p), None)
         else:
             self._pasted_markdown = None
-            self._banner_frame.grid_remove()
+            self._banner_card.hide()
             for p in valid:
                 self._checked_files[_path_key(p)] = p
         self._sync_all_checkbox_vars()
         self._highlight_file_row(self._selected_file)
         self._sync_multi_selection_card()
 
-    def _select_all_in_folder(self, folder_path: Path):
+    def _select_all_in_folder(self, folder_path: Path) -> None:
         collected: List[Path] = []
 
-        def _collect(nodes: List[WorkspaceNode]):
+        def _collect(nodes: List[WorkspaceNode]) -> None:
             for n in nodes:
                 if n.is_dir:
                     _collect(n.children)
@@ -2318,17 +2010,17 @@ class HomeView(ctk.CTkFrame):
         if not collected:
             return
         self._pasted_markdown = None
-        self._banner_frame.grid_remove()
+        self._banner_card.hide()
         for p in collected:
             self._checked_files[_path_key(p)] = p
         self._sync_all_checkbox_vars()
         self._highlight_file_row(self._selected_file)
         self._sync_multi_selection_card()
 
-    def _clear_checked_files(self):
+    def _clear_checked_files(self) -> None:
         self._checked_files.clear()
         self._sync_all_checkbox_vars()
-        self._clear_multi_btn.grid_remove()
+        self._clear_multi_btn.hide()
         if self._selected_file is not None and self._selected_file.is_file():
             self._inspect_and_apply_file(self._selected_file)
             self._highlight_file_row(self._selected_file)
@@ -2337,10 +2029,10 @@ class HomeView(ctk.CTkFrame):
             self._set_start_btn_disabled()
             self._highlight_file_row(None)
 
-    def _sync_multi_selection_card(self):
+    def _sync_multi_selection_card(self) -> None:
         files = [p for p in self._checked_files.values() if p.is_file()]
         if not files:
-            self._clear_multi_btn.grid_remove()
+            self._clear_multi_btn.hide()
             if self._selected_file is not None and self._selected_file.is_file():
                 self._inspect_and_apply_file(self._selected_file)
             else:
@@ -2351,7 +2043,7 @@ class HomeView(ctk.CTkFrame):
         if len(files) == 1:
             self._selected_file = files[0]
             self._inspect_and_apply_file(files[0])
-            self._clear_multi_btn.grid()
+            self._clear_multi_btn.show()
             return
 
         total_mc = 0
@@ -2377,9 +2069,9 @@ class HomeView(ctk.CTkFrame):
         self._selected_info = combined
         self._selected_error = None
         self._apply_info_to_config_card(combined, source_label=preview or f"{len(files)} file")
-        self._clear_multi_btn.grid()
+        self._clear_multi_btn.show()
 
-    def _inspect_and_apply_file(self, fpath: Path):
+    def _inspect_and_apply_file(self, fpath: Path) -> None:
         info, err = self._get_cached_info(fpath)
         if _is_inside(fpath, self._workspace_root):
             rel = fpath.resolve().relative_to(self._workspace_root)
@@ -2396,59 +2088,53 @@ class HomeView(ctk.CTkFrame):
             self._selected_error = err or "Lỗi không xác định"
             self._show_card_error(fpath.stem, self._selected_error)
 
-    def _apply_info_to_config_card(self, info: TestBankInfo, source_label: str):
-        self._error_lbl.grid_remove()
-        _short, full_badge, badge_bg, badge_fg = _mode_badge_meta(info)
+    def _apply_info_to_config_card(self, info: TestBankInfo, source_label: str) -> None:
+        self._error_lbl.hide()
+        _short, full_badge, badge_variant = _mode_badge_meta(info)
 
         if info.mc_count > 0 and info.essay_count > 0:
             sub = f"{source_label} · {info.mc_count} TN / {info.essay_count} TL"
-            self._mode_picker_frame.grid()
-            self._mode_seg.set("Trắc nghiệm")
+            self._mode_picker_wrap.show()
+            self._mode_seg.set_value("Trắc nghiệm")
         else:
             sub = f"{source_label} · {info.total_count} câu"
-            self._mode_picker_frame.grid_remove()
+            self._mode_picker_wrap.hide()
 
-        self._selected_title_lbl.configure(text=info.title, text_color=T.TEXT_PRIMARY)
-        self._selected_sub_lbl.configure(text=sub, text_color=T.TEXT_SECONDARY)
-        self._mode_chip.configure(
-            text=f"  {full_badge}  ",
-            fg_color=badge_bg,
-            text_color=badge_fg,
-        )
+        self._selected_title_lbl.setText(info.title)
+        self._selected_sub_lbl.setText(sub)
+        self._mode_chip.setText(full_badge)
+        self._mode_chip.set_variant(badge_variant)
+        self._mode_chip.show()
 
         if not self._checked_files:
-            self._clear_multi_btn.grid_remove()
+            self._clear_multi_btn.hide()
         self._refresh_limit_bounds(reset_to_all=True)
 
         self._sync_choice_shuffle_state()
         self._set_start_btn_active()
 
-    def _show_card_error(self, title: str, error_msg: str):
-        self._mode_picker_frame.grid_remove()
-        self._selected_title_lbl.configure(text=title, text_color=T.TEXT_PRIMARY)
-        self._selected_sub_lbl.configure(text="Không thể nạp bộ đề này", text_color=T.TEXT_ERROR)
-        self._mode_chip.configure(
-            text="  LỖI ĐỊNH DẠNG  ",
-            fg_color=T.BADGE_ERROR_BG,
-            text_color=T.BADGE_ERROR_FG,
-        )
-        self._error_lbl.configure(text=error_msg)
-        self._error_lbl.grid()
+    def _show_card_error(self, title: str, error_msg: str) -> None:
+        self._mode_picker_wrap.hide()
+        self._selected_title_lbl.setText(title)
+        self._selected_sub_lbl.setText("Không thể nạp bộ đề này")
+        self._mode_chip.setText("LỖI ĐỊNH DẠNG")
+        self._mode_chip.set_variant("bad")
+        self._mode_chip.show()
+        self._error_lbl.setText(error_msg)
+        self._error_lbl.show()
         self._set_start_btn_disabled()
 
-    def _reset_selected_card(self):
+    def _reset_selected_card(self) -> None:
         self._selected_info = None
         self._selected_error = None
-        self._mode_picker_frame.grid_remove()
-        self._error_lbl.grid_remove()
-        self._clear_multi_btn.grid_remove()
-        self._limit_err_lbl.grid_remove()
-        self._limit_total_lbl.configure(text="")
-        self._selected_title_lbl.configure(text="— Chưa chọn đề —", text_color=T.TEXT_MUTED)
-        self._selected_sub_lbl.configure(
-            text="Chọn 1 file .md trong Explorer để bắt đầu", text_color=T.TEXT_MUTED
-        )
-        self._mode_chip.configure(text="", fg_color="transparent")
+        self._mode_picker_wrap.hide()
+        self._error_lbl.hide()
+        self._clear_multi_btn.hide()
+        self._limit_err_lbl.hide()
+        self._limit_total_lbl.setText("")
+        self._selected_title_lbl.setText("— Chưa chọn đề —")
+        self._selected_sub_lbl.setText("Chọn 1 file .md để bắt đầu")
+        self._mode_chip.hide()
 
     def _get_available_question_count(self) -> int:
         if self._selected_info is None:
@@ -2460,60 +2146,47 @@ class HomeView(ctk.CTkFrame):
             return self._selected_info.essay_count
         return self._selected_info.total_count
 
-    def _refresh_limit_bounds(self, reset_to_all: bool = False):
+    def _refresh_limit_bounds(self, reset_to_all: bool = False) -> None:
         avail = self._get_available_question_count()
-        self._limit_total_lbl.configure(text=f"/ {avail}" if avail > 0 else "")
-        if reset_to_all and self._limit_var.get() != _CUSTOM_LIMIT_LABEL:
-            if avail > MAX_QUESTIONS:
-                self._limit_var.set("50 câu")
-            else:
-                self._limit_var.set("Tất cả")
-            self._custom_limit_frame.grid_remove()
-        self._limit_err_lbl.grid_remove()
+        self._limit_total_lbl.setText(f"/ {avail}" if avail > 0 else "")
+        if reset_to_all and self._limit_combo.currentText() != _CUSTOM_LIMIT_LABEL:
+            self._limit_combo.setCurrentText("50 câu" if avail > MAX_QUESTIONS else "Tất cả")
+            self._custom_limit_wrap.hide()
+        self._limit_err_lbl.hide()
 
-    def _on_limit_menu_change(self, value: str):
-        self._limit_err_lbl.grid_remove()
+    def _on_limit_menu_change(self, value: str) -> None:
+        self._limit_err_lbl.hide()
         if value == _CUSTOM_LIMIT_LABEL:
-            self._custom_limit_frame.grid()
-            self._custom_limit_entry.focus()
+            self._custom_limit_wrap.show()
+            self._custom_limit_entry.setFocus()
         else:
-            self._custom_limit_frame.grid_remove()
+            self._custom_limit_wrap.hide()
 
-    def _on_limit_text_change(self):
-        if hasattr(self, "_limit_err_lbl"):
-            _val, err = parse_question_limit(self._custom_limit_var.get(), allow_empty=True)
-            if err is None:
-                self._limit_err_lbl.grid_remove()
+    def _on_limit_text_change(self) -> None:
+        _val, err = parse_question_limit(self._custom_limit_entry.text(), allow_empty=True)
+        if err is None:
+            self._limit_err_lbl.hide()
 
-    def _on_time_menu_change(self, value: str):
-        self._time_err_lbl.grid_remove()
+    def _on_time_menu_change(self, value: str) -> None:
+        self._time_err_lbl.hide()
         if value == _CUSTOM_TIME_LABEL:
-            self._custom_time_frame.grid()
-            self._custom_time_entry.focus()
+            self._custom_time_wrap.show()
+            self._custom_time_entry.setFocus()
         else:
-            self._custom_time_frame.grid_remove()
+            self._custom_time_wrap.hide()
 
-    def _on_time_text_change(self):
-        if hasattr(self, "_time_err_lbl"):
-            _val, err = parse_time_limit(self._custom_time_var.get(), allow_empty=True)
-            if err is None:
-                self._time_err_lbl.grid_remove()
+    def _on_time_text_change(self) -> None:
+        _val, err = parse_time_limit(self._custom_time_entry.text(), allow_empty=True)
+        if err is None:
+            self._time_err_lbl.hide()
 
-    def _on_exam_mode_change(self, value: str):
+    def _on_exam_mode_change(self, value: str) -> None:
         is_exam = value == "Kiểm tra"
-        if is_exam:
-            self._exam_mode_hint.configure(
-                text="Ẩn đáp án & điểm, chỉ hiển thị sau khi nộp bài."
-            )
-            self._exam_time_frame.grid()
-            self._start_btn.configure(text="📝  Bắt đầu kiểm tra")
-        else:
-            self._exam_mode_hint.configure(
-                text="Hiện đáp án và giải thích ngay sau mỗi câu."
-            )
-            self._exam_time_frame.grid_remove()
-            self._time_err_lbl.grid_remove()
-            self._start_btn.configure(text="▶  Bắt đầu")
+        self._exam_mode_hint.setVisible(is_exam)
+        self._exam_time_wrap.setVisible(is_exam)
+        if not is_exam:
+            self._time_err_lbl.hide()
+        self._start_btn.setText("Bắt đầu kiểm tra" if is_exam else "Bắt đầu")
 
     def _get_effective_mode(self) -> Optional[QuizMode]:
         if self._selected_info is None:
@@ -2522,85 +2195,74 @@ class HomeView(ctk.CTkFrame):
             return self._selected_info.detected_mode
         return (
             QuizMode.MULTIPLE_CHOICE
-            if self._mode_seg.get() == "Trắc nghiệm"
+            if self._mode_seg.value() == "Trắc nghiệm"
             else QuizMode.ESSAY
         )
 
-    def _on_mode_override_change(self, _value: str):
+    def _on_mode_override_change(self, _value: str) -> None:
         self._sync_choice_shuffle_state()
         if not self._checked_files:
-            self._clear_multi_btn.grid_remove()
+            self._clear_multi_btn.hide()
         self._refresh_limit_bounds(reset_to_all=True)
 
-    def _sync_choice_shuffle_state(self):
+    def _sync_choice_shuffle_state(self) -> None:
         mode = self._get_effective_mode()
         if mode == QuizMode.ESSAY:
-            self._shuffle_choices_var.set(False)
-            self._shuffle_choices_switch.configure(state="disabled")
+            self._shuffle_choices_switch.setChecked(False)
+            self._shuffle_choices_switch.setEnabled(False)
         else:
-            self._shuffle_choices_switch.configure(state="normal")
+            self._shuffle_choices_switch.setEnabled(True)
 
-    def _set_start_btn_disabled(self):
-        self._start_btn.configure(
-            state="disabled",
-            fg_color=T.BTN_DISABLED,
-            hover_color=T.BTN_DISABLED,
-            text_color=T.BTN_DISABLED_TEXT,
-            border_color=T.BTN_DISABLED_BORDER,
-        )
+    def _set_start_btn_disabled(self) -> None:
+        self._start_btn.setEnabled(False)
 
-    def _set_start_btn_active(self):
-        self._start_btn.configure(
-            state="normal",
-            fg_color=T.BTN_PRIMARY,
-            hover_color=T.BTN_PRIMARY_HOVER,
-            text_color=T.BTN_PRIMARY_TEXT,
-            border_color=T.BTN_PRIMARY,
-        )
+    def _set_start_btn_active(self) -> None:
+        self._start_btn.setEnabled(True)
 
-    def _on_start_click(self, exam_mode_override: Optional[bool] = None):
+    def _on_start_click(self, exam_mode_override: Optional[bool] = None) -> None:
         if self._selected_info is None:
             return
         checked_paths = [p for p in self._checked_files.values() if p.is_file()]
         if not checked_paths and self._selected_file is None and self._pasted_markdown is None:
             return
 
-        if self._limit_var.get() == _CUSTOM_LIMIT_LABEL:
+        if self._limit_combo.currentText() == _CUSTOM_LIMIT_LABEL:
             max_questions, err = parse_question_limit(
-                self._custom_limit_var.get(), allow_empty=False
+                self._custom_limit_entry.text(), allow_empty=False
             )
             if err is not None:
-                self._limit_err_lbl.configure(text=err)
-                self._limit_err_lbl.grid()
-                self._custom_limit_entry.focus()
+                self._limit_err_lbl.setText(err)
+                self._limit_err_lbl.show()
+                self._custom_limit_entry.setFocus()
                 return
         else:
-            max_questions = _LIMIT_CHOICES.get(self._limit_var.get(), MAX_QUESTIONS)
+            max_questions = _LIMIT_CHOICES.get(self._limit_combo.currentText(), MAX_QUESTIONS)
 
         is_exam_mode = (
             exam_mode_override
             if exam_mode_override is not None
-            else (self._exam_mode_seg.get() == "Kiểm tra")
+            else (self._exam_mode_seg.value() == "Kiểm tra")
         )
 
         time_limit_minutes: Optional[int] = None
         if is_exam_mode:
-            if self._time_var.get() == _CUSTOM_TIME_LABEL:
+            if self._time_combo.currentText() == _CUSTOM_TIME_LABEL:
                 time_limit_minutes, t_err = parse_time_limit(
-                    self._custom_time_var.get(), allow_empty=False
+                    self._custom_time_entry.text(), allow_empty=False
                 )
                 if t_err is not None:
-                    self._exam_mode_seg.set("Kiểm tra")
+                    self._exam_mode_seg.set_value("Kiểm tra")
                     self._on_exam_mode_change("Kiểm tra")
-                    self._time_err_lbl.configure(text=t_err)
-                    self._time_err_lbl.grid()
-                    self._custom_time_entry.focus()
+                    self._time_err_lbl.setText(t_err)
+                    self._time_err_lbl.show()
+                    self._custom_time_entry.setFocus()
                     return
             else:
-                time_limit_minutes = _TIME_LIMIT_CHOICES.get(self._time_var.get())
+                time_limit_minutes = _TIME_LIMIT_CHOICES.get(self._time_combo.currentText())
 
-        self._limit_err_lbl.grid_remove()
-        self._time_err_lbl.grid_remove()
+        self._limit_err_lbl.hide()
+        self._time_err_lbl.hide()
+
         if len(checked_paths) > 1:
             req = QuizStartRequest(
                 file_path=None,
@@ -2608,8 +2270,8 @@ class HomeView(ctk.CTkFrame):
                 raw_markdown=None,
                 title=self._selected_info.title,
                 mode=self._get_effective_mode(),
-                shuffle=self._shuffle_var.get(),
-                shuffle_choices=self._shuffle_choices_var.get(),
+                shuffle=self._shuffle_switch.isChecked(),
+                shuffle_choices=self._shuffle_choices_switch.isChecked(),
                 max_questions=max_questions,
                 exam_mode=is_exam_mode,
                 time_limit_minutes=time_limit_minutes,
@@ -2622,8 +2284,8 @@ class HomeView(ctk.CTkFrame):
                 raw_markdown=self._pasted_markdown,
                 title=self._selected_info.title or self._pasted_title,
                 mode=self._get_effective_mode(),
-                shuffle=self._shuffle_var.get(),
-                shuffle_choices=self._shuffle_choices_var.get(),
+                shuffle=self._shuffle_switch.isChecked(),
+                shuffle_choices=self._shuffle_choices_switch.isChecked(),
                 max_questions=max_questions,
                 exam_mode=is_exam_mode,
                 time_limit_minutes=time_limit_minutes,

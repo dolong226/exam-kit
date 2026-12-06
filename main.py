@@ -29,11 +29,11 @@ def main() -> None:
 
 def _launch_gui(initial_file: Optional[Path] = None) -> None:
     try:
-        import customtkinter  # noqa: F401
+        import PySide6  # noqa: F401
     except ImportError:
         print(
-            "Lỗi: Thư viện 'customtkinter' chưa được cài đặt.\n"
-            "Chạy:  pip install customtkinter\n"
+            "Lỗi: Thư viện 'PySide6' chưa được cài đặt.\n"
+            "Chạy:  pip install PySide6\n"
             "hoặc:  pip install -r requirements.txt"
         )
         sys.exit(1)

@@ -1,16 +1,37 @@
 """
-ResultView — Màn hình kết quả sau khi hoàn thành quiz / kiểm tra.
-Hiển thị điểm, danh sách câu sai (hoặc toàn bộ đáp án trong chế độ Kiểm tra) + giải thích.
+ResultView — Màn hình tổng kết sau khi hoàn thành quiz / kiểm tra (PySide6).
+Hiển thị điểm tổng quan, danh sách câu sai hoặc toàn bộ bài làm, và cho phép mở
+Màn 3 (xem đáp án từng câu tương tác).
 """
 
-import customtkinter as ctk
-from pathlib import Path
+from __future__ import annotations
+
 from typing import Callable, Dict, List, Optional
 
-from studykit.core.models import Question, QuizMode, QuizResult, UserResponse
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from studykit.core.models import Question, QuizMode, UserResponse
 from studykit.core.quiz_engine import QuizSession
 from . import theme as T
-from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, bind_auto_wrap, format_duration
+from .widgets import (
+    Badge,
+    Card,
+    Divider,
+    ExplanationBox,
+    PrimaryButton,
+    SecondaryButton,
+    Segmented,
+    format_duration,
+)
 
 CHOICE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"]
 
@@ -35,160 +56,170 @@ def _format_mc_value(
         return raw_val
 
 
-class ResultView(ctk.CTkFrame):
-    """
-    Frame kết quả.
-    on_home() quay về HomeView.
-    on_retry() làm lại với cùng testbank.
-    """
+class ResultView(QWidget):
+    """Màn hình kết quả: tổng quan điểm, lọc câu đúng/sai, mở xem từng câu."""
 
     def __init__(
         self,
-        master,
         session: QuizSession,
-        on_home: Callable,
-        on_retry: Callable,
+        on_home: Callable[[], None],
+        on_retry: Callable[[], None],
+        on_review_question: Optional[Callable[[int], None]] = None,
+        parent: Optional[QWidget] = None,
     ):
-        super().__init__(master, fg_color=T.BG_PRIMARY, corner_radius=0)
+        super().__init__(parent)
+        self.setObjectName("MainPage")
         self._session = session
         self._on_home = on_home
         self._on_retry = on_retry
+        self._on_review_question = on_review_question
 
         self._result = session.get_result()
         self._mode = session.config.mode
         self._exam_mode = bool(session.config.exam_mode)
         self._question_map: Dict[str, Question] = {q.id: q for q in session.questions}
-        self._review_list_frame: Optional[ctk.CTkFrame] = None
-
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self._review_list_lay: Optional[QVBoxLayout] = None
+        self._cards: List[Card] = []
 
         self._build_ui()
 
-    # ── Build UI ─────────────────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-    def _build_ui(self):
-        self._build_topbar()
-        self._build_body()
+        root.addWidget(self._build_topbar())
 
-    def _build_topbar(self):
-        bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=56)
-        bar.grid(row=0, column=0, sticky="ew")
-        bar.columnconfigure(1, weight=1)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        AppButton(
-            bar,
-            text="← Về trang chủ",
-            command=self._on_home,
-            style="neutral",
-            width=130,
-            height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=0, padx=12, pady=10)
+        container = QWidget()
+        container.setObjectName("ScrollContent")
+        body = QVBoxLayout(container)
+        body.setContentsMargins(24, 22, 24, 24)
+        body.setSpacing(18)
 
-        ctk.CTkLabel(
-            bar,
-            text="Kết quả kiểm tra" if self._exam_mode else "Kết quả",
-            font=T.FONT_HEADING,
-            text_color=T.TEXT_PRIMARY,
-        ).grid(row=0, column=1, pady=10)
-
-        AppButton(
-            bar,
-            text="↺  Làm lại",
-            command=self._on_retry,
-            style="primary",
-            width=110,
-            height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=2, padx=(12, 6), pady=10)
-
-        self._theme_btn = ctk.CTkButton(
-            bar,
-            text=self._theme_btn_label(),
-            command=self._on_toggle_theme,
-            fg_color=T.BG_CARD,
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_PRIMARY,
-            border_width=1,
-            border_color=T.BORDER_DEFAULT,
-            font=T.FONT_BODY,
-            width=T.BTN_HEIGHT_SM,
-            height=T.BTN_HEIGHT_SM,
-            corner_radius=T.BTN_CORNER,
-        )
-        self._theme_btn.grid(row=0, column=3, padx=(0, 12), pady=10)
-
-    def _theme_btn_label(self, mode: Optional[str] = None) -> str:
-        cur = mode or (
-            self.winfo_toplevel().get_theme_mode()
-            if hasattr(self.winfo_toplevel(), "get_theme_mode")
-            else "dark"
-        )
-        return "☀" if cur == "dark" else "☾"
-
-    def _on_toggle_theme(self):
-        top = self.winfo_toplevel()
-        if hasattr(top, "toggle_theme_mode"):
-            top.toggle_theme_mode()
-
-    def on_theme_changed(self, mode: str):
-        self._theme_btn.configure(text=self._theme_btn_label(mode))
-
-    def _build_body(self):
-        scroll = ctk.CTkScrollableFrame(
-            self,
-            fg_color=T.BG_PRIMARY,
-            corner_radius=0,
-            scrollbar_button_color=T.BG_CARD,
-            scrollbar_button_hover_color=T.BTN_PRIMARY,
-        )
-        scroll.grid(row=1, column=0, sticky="nsew")
-        scroll.columnconfigure(0, weight=1)
-
-        inner = ctk.CTkFrame(scroll, fg_color="transparent")
-        inner.grid(row=0, column=0, sticky="ew", padx=T.PADDING_OUTER, pady=T.PADDING_OUTER)
-        inner.columnconfigure(0, weight=1)
-
-        self._build_score_card(inner)
+        self._build_score_card(body)
         if self._exam_mode:
-            self._build_exam_review(inner)
+            self._build_exam_review(body)
         else:
-            self._build_wrong_list(inner)
+            self._build_wrong_list(body)
 
-    def _build_score_card(self, parent):
-        """Card điểm tổng quan."""
+        body.addStretch(1)
+        scroll.setWidget(container)
+        root.addWidget(scroll, 1)
+
+    def _build_topbar(self) -> QWidget:
+        bar = QFrame(self)
+        bar.setObjectName("HeaderBar")
+        bar.setFixedHeight(68)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(24, 12, 24, 12)
+        lay.setSpacing(10)
+
+        self._home_btn = SecondaryButton("Về trang chủ", parent=bar, icon_name="arrow-left", compact=True)
+        self._home_btn.setMinimumHeight(40)
+        self._home_btn.clicked.connect(self._on_home)
+        lay.addWidget(self._home_btn)
+
+        lay.addStretch(1)
+
+        title = QLabel("Kết quả kiểm tra" if self._exam_mode else "Kết quả", bar)
+        title.setObjectName("HeaderProgress")
+        lay.addWidget(title)
+
+        lay.addStretch(1)
+
+        if self._on_review_question is not None and self._session.responses:
+            self._detail_btn = SecondaryButton("Xem từng câu", parent=bar, icon_name="eye", compact=True)
+            self._detail_btn.setMinimumHeight(40)
+            self._detail_btn.clicked.connect(lambda: self._on_review_question(0))
+            lay.addWidget(self._detail_btn)
+        else:
+            self._detail_btn = None
+
+        self._retry_btn = PrimaryButton("Làm lại", parent=bar, icon_name="rotate-ccw")
+        self._retry_btn.setMinimumHeight(40)
+        self._retry_btn.clicked.connect(self._on_retry)
+        lay.addWidget(self._retry_btn)
+
+        cur = self._current_theme_mode()
+        self._theme_btn = SecondaryButton(
+            "",
+            parent=bar,
+            icon_name="moon" if cur == "light" else "sun",
+            icon_only=True,
+        )
+        self._theme_btn.setToolTip("Đổi chế độ Sáng / Tối")
+        self._theme_btn.clicked.connect(self._on_toggle_theme)
+        lay.addWidget(self._theme_btn)
+
+        return bar
+
+    def _current_theme_mode(self) -> str:
+        win = self.window()
+        if hasattr(win, "get_theme_mode"):
+            return win.get_theme_mode()  # type: ignore[no-any-return]
+        return T.get_current_theme_name()
+
+    def _on_toggle_theme(self) -> None:
+        win = self.window()
+        if hasattr(win, "toggle_theme_mode"):
+            win.toggle_theme_mode()
+        else:
+            next_mode = "light" if self._current_theme_mode() == "dark" else "dark"
+            T.save_theme_mode(next_mode)
+            app = QGuiApplication.instance()
+            if app is not None:
+                T.apply_theme(app, next_mode)  # type: ignore[arg-type]
+
+    def on_theme_changed(self, mode: str) -> None:
+        self._theme_btn.set_icon_name("moon" if mode == "light" else "sun")
+        self._home_btn.refresh_theme()
+        self._retry_btn.refresh_theme()
+        if self._detail_btn is not None:
+            self._detail_btn.refresh_theme()
+        for card in self._cards:
+            card.refresh_theme()
+
+    def _build_score_card(self, parent_lay: QVBoxLayout) -> None:
         r = self._result
+        t = T.get_tokens()
         is_essay_exam = self._exam_mode and self._mode == QuizMode.ESSAY
         is_perfect = (not is_essay_exam) and (r.correct_count == r.total_questions)
 
-        card = Card(parent, color=T.BG_SECONDARY)
-        card.grid(row=0, column=0, sticky="ew", pady=(0, 20))
-        card.columnconfigure(0, weight=1)
-        card.columnconfigure(1, weight=0)
+        card = Card(self, variant="default", shadow=True)
+        self._cards.append(card)
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(24, 22, 24, 22)
+        outer.setSpacing(12)
 
-        # Cột trái: điểm + thống kê
-        left = ctk.CTkFrame(card, fg_color="transparent")
-        left.grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="w")
+        row = QHBoxLayout()
+        row.setSpacing(20)
 
-        ctk.CTkLabel(
-            left,
-            text="Kết quả bài kiểm tra" if self._exam_mode else "Kết quả bài làm",
-            font=T.FONT_SMALL,
-            text_color=T.TEXT_SECONDARY,
-        ).grid(row=0, column=0, sticky="w")
+        left = QVBoxLayout()
+        left.setSpacing(4)
+
+        cap = QLabel("KẾT QUẢ BÀI KIỂM TRA" if self._exam_mode else "KẾT QUẢ BÀI LÀM", card)
+        cap.setObjectName("MicroLabel")
+        left.addWidget(cap)
 
         if is_essay_exam:
-            answered = sum(
-                1 for resp in self._session.responses
-                if resp.user_answer != "(Chưa trả lời)"
-            )
+            answered = sum(1 for resp in self._session.responses if resp.user_answer != "(Chưa trả lời)")
             big_text = f"{answered}/{r.total_questions}"
-            score_color = T.TEXT_INFO
+            score_color = str(t["primary"])
             sub_text = "câu đã trả lời · Đối chiếu đáp án mẫu bên dưới"
         else:
             big_text = r.score_string
-            score_color = T.TEXT_SUCCESS if is_perfect else (
-                T.TEXT_WARNING if r.correct_count >= r.total_questions * 0.6 else T.TEXT_ERROR
-            )
+            if is_perfect:
+                score_color = str(t["ok"])
+            elif r.total_questions > 0 and r.correct_count >= r.total_questions * 0.6:
+                score_color = str(t["warn"])
+            else:
+                score_color = str(t["bad"])
+
             if self._mode == QuizMode.MULTIPLE_CHOICE and r.total_questions > 0:
                 score_10 = (r.correct_count / r.total_questions) * 10
                 pct = round((r.correct_count / r.total_questions) * 100)
@@ -196,107 +227,105 @@ class ResultView(ctk.CTkFrame):
             else:
                 sub_text = "câu đã hoàn thành"
 
-        ctk.CTkLabel(
-            left,
-            text=big_text,
-            font=T.FONT_SCORE,
-            text_color=score_color,
-        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        big_lbl = QLabel(big_text, card)
+        big_lbl.setObjectName("ScoreBig")
+        big_lbl.setStyleSheet(f"color: {score_color};")
+        left.addWidget(big_lbl)
 
-        ctk.CTkLabel(
-            left,
-            text=sub_text,
-            font=T.FONT_SMALL,
-            text_color=T.TEXT_SECONDARY,
-        ).grid(row=2, column=0, sticky="w")
+        sub_lbl = QLabel(sub_text, card)
+        sub_lbl.setObjectName("MutedLabel")
+        left.addWidget(sub_lbl)
 
         if self._exam_mode and r.elapsed_seconds is not None:
-            time_text = f"⏱  Thời gian làm bài: {format_duration(r.elapsed_seconds)}"
+            time_text = f"Thời gian làm bài: {format_duration(r.elapsed_seconds)}"
             if r.time_limit_seconds is not None:
                 time_text += f" / {format_duration(r.time_limit_seconds)}"
             if r.timed_out:
                 time_text += "  ·  Hết giờ (tự động nộp bài)"
-            ctk.CTkLabel(
-                left,
-                text=time_text,
-                font=T.FONT_SMALL_BOLD if r.timed_out else T.FONT_SMALL,
-                text_color=T.TEXT_WARNING if r.timed_out else T.TEXT_SECONDARY,
-            ).grid(row=3, column=0, sticky="w", pady=(6, 0))
+            t_lbl = QLabel(time_text, card)
+            t_lbl.setObjectName("MutedLabel")
+            if r.timed_out:
+                t_lbl.setStyleSheet(f"color: {t['warn']}; font-weight: 600;")
+            left.addWidget(t_lbl)
 
-        # Cột phải: thống kê ô nhỏ
-        right = ctk.CTkFrame(card, fg_color="transparent")
-        right.grid(row=0, column=1, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="e")
+        row.addLayout(left, 1)
 
-        self._stat_chip(right, 0, "Tổng câu", str(r.total_questions), T.TEXT_PRIMARY)
+        # Right stat chips
+        right = QHBoxLayout()
+        right.setSpacing(10)
+        right.addWidget(self._stat_chip(card, "Tổng câu", str(r.total_questions), str(t["ink"])))
         if is_essay_exam:
-            answered = sum(
-                1 for resp in self._session.responses
-                if resp.user_answer != "(Chưa trả lời)"
-            )
+            answered = sum(1 for resp in self._session.responses if resp.user_answer != "(Chưa trả lời)")
             unanswered = r.total_questions - answered
-            self._stat_chip(right, 1, "Đã làm", str(answered), T.TEXT_SUCCESS)
-            self._stat_chip(right, 2, "Chưa làm", str(unanswered), T.TEXT_WARNING if unanswered else T.TEXT_SECONDARY)
+            right.addWidget(self._stat_chip(card, "Đã làm", str(answered), str(t["ok"])))
+            right.addWidget(
+                self._stat_chip(card, "Chưa làm", str(unanswered), str(t["warn"] if unanswered else t["muted"]))
+            )
         else:
-            self._stat_chip(right, 1, "Đúng", str(r.correct_count), T.TEXT_SUCCESS)
             wrong_count = len(r.wrong_responses)
-            self._stat_chip(right, 2, "Sai", str(wrong_count), T.TEXT_ERROR if wrong_count else T.TEXT_SECONDARY)
+            right.addWidget(self._stat_chip(card, "Đúng", str(r.correct_count), str(t["ok"])))
+            right.addWidget(
+                self._stat_chip(card, "Sai", str(wrong_count), str(t["bad"] if wrong_count else t["muted"]))
+            )
+        row.addLayout(right)
+        outer.addLayout(row)
 
-        # Thông báo nếu hoàn hảo
         if is_perfect:
-            ctk.CTkLabel(
-                card,
-                text="🎉  Tuyệt vời! Bạn đạt điểm hoàn hảo!",
-                font=T.FONT_BODY_BOLD,
-                text_color=T.TEXT_SUCCESS,
-            ).grid(row=1, column=0, columnspan=2, padx=T.PADDING_INNER, pady=(0, T.PADDING_INNER), sticky="w")
+            badge = Badge("Hoàn hảo — 100% chính xác!", variant="ok", parent=card)
+            outer.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
 
-    def _stat_chip(self, parent, row: int, label: str, value: str, color: str):
-        chip = ctk.CTkFrame(parent, fg_color=T.BG_CARD, corner_radius=8, width=80)
-        chip.grid(row=row, column=0, pady=3, sticky="ew")
+        parent_lay.addWidget(card)
 
-        ctk.CTkLabel(chip, text=value, font=T.FONT_HEADING, text_color=color).pack(padx=12, pady=(6, 0))
-        ctk.CTkLabel(chip, text=label, font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY).pack(padx=12, pady=(0, 6))
+    def _stat_chip(self, parent: QWidget, label: str, value: str, color: str) -> Card:
+        chip = Card(parent, variant="chip", shadow=False)
+        chip.setFixedWidth(96)
+        lay = QVBoxLayout(chip)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(2)
 
-    def _build_exam_review(self, parent):
-        """Hiển thị toàn bộ câu hỏi kèm đáp án sau khi nộp bài kiểm tra."""
+        val_lbl = QLabel(value, chip)
+        val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        val_lbl.setStyleSheet(f"color: {color}; font-size: 20px; font-weight: 700; background: transparent;")
+        lay.addWidget(val_lbl)
+
+        txt_lbl = QLabel(label, chip)
+        txt_lbl.setObjectName("MutedLabel")
+        txt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(txt_lbl)
+        return chip
+
+    def _build_exam_review(self, parent_lay: QVBoxLayout) -> None:
         responses = self._session.responses
         if not responses:
             return
 
-        header_row = ctk.CTkFrame(parent, fg_color="transparent")
-        header_row.grid(row=1, column=0, sticky="ew", pady=(0, 12))
-        header_row.columnconfigure(0, weight=1)
-
-        SectionLabel(
-            header_row,
-            text=f"Đáp án & Chi tiết bài kiểm tra ({len(responses)} câu)",
-        ).grid(row=0, column=0, sticky="w")
+        hdr = QHBoxLayout()
+        title = QLabel(f"Đáp án & Chi tiết ({len(responses)} câu)", self)
+        title.setObjectName("SectionHeading")
+        hdr.addWidget(title, 1)
 
         if self._mode == QuizMode.MULTIPLE_CHOICE:
             wrong_cnt = len(self._result.wrong_responses)
             correct_cnt = self._result.correct_count
-            filter_seg = ctk.CTkSegmentedButton(
-                header_row,
-                values=[f"Tất cả ({len(responses)})", f"Sai ({wrong_cnt})", f"Đúng ({correct_cnt})"],
-                command=self._on_review_filter_change,
-                fg_color=T.BG_CARD,
-                selected_color=T.BTN_PRIMARY,
-                selected_hover_color=T.BTN_PRIMARY_HOVER,
-                unselected_color=T.BG_CARD,
-                unselected_hover_color=T.BG_HOVER,
-                text_color=T.TEXT_PRIMARY,
-                font=T.FONT_SMALL_BOLD,
+            seg = Segmented(
+                [f"Tất cả ({len(responses)})", f"Sai ({wrong_cnt})", f"Đúng ({correct_cnt})"],
+                default=f"Tất cả ({len(responses)})",
+                on_change=self._on_review_filter_change,
+                parent=self,
             )
-            filter_seg.set(f"Tất cả ({len(responses)})")
-            filter_seg.grid(row=0, column=1, sticky="e")
+            hdr.addWidget(seg)
 
-        self._review_list_frame = ctk.CTkFrame(parent, fg_color="transparent")
-        self._review_list_frame.grid(row=2, column=0, sticky="ew")
-        self._review_list_frame.columnconfigure(0, weight=1)
+        parent_lay.addLayout(hdr)
+
+        list_host = QWidget(self)
+        self._review_list_lay = QVBoxLayout(list_host)
+        self._review_list_lay.setContentsMargins(0, 0, 0, 0)
+        self._review_list_lay.setSpacing(12)
+        parent_lay.addWidget(list_host)
 
         self._render_review_cards("Tất cả")
 
-    def _on_review_filter_change(self, label: str):
+    def _on_review_filter_change(self, label: str) -> None:
         if label.startswith("Sai"):
             self._render_review_cards("Sai")
         elif label.startswith("Đúng"):
@@ -304,11 +333,13 @@ class ResultView(ctk.CTkFrame):
         else:
             self._render_review_cards("Tất cả")
 
-    def _render_review_cards(self, mode: str):
-        if self._review_list_frame is None:
+    def _render_review_cards(self, mode: str) -> None:
+        if self._review_list_lay is None:
             return
-        for w in self._review_list_frame.winfo_children():
-            w.destroy()
+        while self._review_list_lay.count():
+            item = self._review_list_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
 
         items = []
         for idx, resp in enumerate(self._session.responses, start=1):
@@ -319,198 +350,145 @@ class ResultView(ctk.CTkFrame):
             items.append((idx, resp))
 
         if not items:
-            ctk.CTkLabel(
-                self._review_list_frame,
-                text="Không có câu hỏi nào trong mục này.",
-                font=T.FONT_BODY,
-                text_color=T.TEXT_SECONDARY,
-            ).grid(row=0, column=0, pady=16, sticky="w")
+            lbl = QLabel("Không có câu hỏi nào trong mục này.", self)
+            lbl.setObjectName("MutedLabel")
+            self._review_list_lay.addWidget(lbl)
             return
 
-        for row_idx, (q_num, resp) in enumerate(items):
-            self._build_response_card(
-                self._review_list_frame,
-                row=row_idx,
-                resp=resp,
-                num=q_num,
-                show_status_badge=True,
+        for q_num, resp in items:
+            self._review_list_lay.addWidget(
+                self._build_response_card(resp, num=q_num, q_index=q_num - 1, show_status_badge=True)
             )
 
-    def _build_wrong_list(self, parent):
-        """Danh sách câu sai với giải thích (chế độ Ôn tập)."""
+    def _build_wrong_list(self, parent_lay: QVBoxLayout) -> None:
         wrong = self._result.wrong_responses
-
         if not wrong:
             if self._mode == QuizMode.ESSAY:
-                ctk.CTkLabel(
-                    parent,
-                    text="Tự luận: xem lại đáp án ở trên để tự đánh giá.",
-                    font=T.FONT_BODY,
-                    text_color=T.TEXT_SECONDARY,
-                ).grid(row=1, column=0, pady=20)
+                lbl = QLabel("Tự luận: xem lại đáp án mẫu ở phần làm bài để tự đánh giá.", self)
+                lbl.setObjectName("MutedLabel")
+                parent_lay.addWidget(lbl)
             return
 
-        SectionLabel(parent, text=f"Các câu làm sai ({len(wrong)} câu)").grid(
-            row=1, column=0, sticky="w", pady=(0, 12)
-        )
+        title = QLabel(f"Các câu làm sai ({len(wrong)} câu)", self)
+        title.setObjectName("SectionHeading")
+        parent_lay.addWidget(title)
 
-        for i, resp in enumerate(wrong):
-            self._build_response_card(parent, row=i + 2, resp=resp, num=i + 1, show_status_badge=False)
+        for i, resp in enumerate(wrong, start=1):
+            q_idx = next(
+                (idx for idx, r in enumerate(self._session.responses) if r.question_id == resp.question_id),
+                i - 1,
+            )
+            parent_lay.addWidget(
+                self._build_response_card(resp, num=i, q_index=q_idx, show_status_badge=False)
+            )
 
     def _build_response_card(
         self,
-        parent,
-        row: int,
         resp: UserResponse,
         num: int,
+        q_index: int,
         show_status_badge: bool = False,
-    ):
-        card = Card(parent, color=T.BG_SECONDARY)
-        card.grid(row=row, column=0, sticky="ew", pady=6)
-        card.columnconfigure(0, weight=1)
+    ) -> Card:
+        t = T.get_tokens()
+        card = Card(self, variant="default", shadow=True)
+        self._cards.append(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
 
         question = self._question_map.get(resp.question_id)
         is_mc = self._mode == QuizMode.MULTIPLE_CHOICE
 
-        # Header câu
-        header = ctk.CTkFrame(card, fg_color="transparent")
-        header.grid(row=0, column=0, padx=T.PADDING_INNER, pady=(T.PADDING_INNER, 8), sticky="ew")
-        header.columnconfigure(1, weight=1)
+        # Header
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
 
-        if show_status_badge and is_mc:
-            badge_bg = T.BTN_SUCCESS if resp.is_correct else T.BTN_PRIMARY
-            badge_fg = T.BTN_SUCCESS_TEXT if resp.is_correct else T.BTN_PRIMARY_TEXT
-        else:
-            badge_bg = T.BTN_PRIMARY
-            badge_fg = T.BTN_PRIMARY_TEXT
+        num_variant = "ok" if (show_status_badge and is_mc and resp.is_correct) else "primary"
+        num_badge = Badge(f"Câu {num}", variant=num_variant, parent=card)
+        hdr.addWidget(num_badge, 0, Qt.AlignmentFlag.AlignTop)
 
-        ctk.CTkLabel(
-            header,
-            text=f"  {num}  ",
-            font=T.FONT_SMALL_BOLD,
-            text_color=badge_fg,
-            fg_color=badge_bg,
-            corner_radius=4,
-        ).grid(row=0, column=0, padx=(0, 8), sticky="nw")
-
-        q_lbl = ctk.CTkLabel(
-            header,
-            text=resp.question_content,
-            font=T.FONT_BODY,
-            text_color=T.TEXT_PRIMARY,
-            wraplength=300,
-            justify="left",
-            anchor="w",
-        )
-        q_lbl.grid(row=0, column=1, sticky="ew")
-        bind_auto_wrap(card, q_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120 if show_status_badge else T.PADDING_INNER * 2 + 56)
+        q_lbl = QLabel(resp.question_content, card)
+        q_lbl.setObjectName("BodyLabel")
+        q_lbl.setStyleSheet("font-weight: 600;")
+        q_lbl.setWordWrap(True)
+        hdr.addWidget(q_lbl, 1)
 
         if show_status_badge:
             if is_mc:
                 if resp.is_correct:
-                    st_text, st_fg, st_bg = " ✓ Đúng ", T.TEXT_SUCCESS, T.BTN_CHOICE_CORRECT
+                    st_badge = Badge("Đúng", variant="ok", parent=card)
                 elif resp.user_answer == "(Chưa trả lời)":
-                    st_text, st_fg, st_bg = " — Chưa làm ", T.TEXT_WARNING, T.BADGE_ESSAY_BG
+                    st_badge = Badge("Chưa làm", variant="warn", parent=card)
                 else:
-                    st_text, st_fg, st_bg = " ✗ Sai ", T.TEXT_ERROR, T.BTN_CHOICE_WRONG
+                    st_badge = Badge("Sai", variant="bad", parent=card)
             else:
-                if resp.user_answer == "(Chưa trả lời)":
-                    st_text, st_fg, st_bg = " — Chưa làm ", T.TEXT_WARNING, T.BADGE_ESSAY_BG
-                else:
-                    st_text, st_fg, st_bg = " Đã trả lời ", T.TEXT_INFO, T.BADGE_MIXED_BG
-            ctk.CTkLabel(
-                header,
-                text=st_text,
-                font=T.FONT_SMALL_BOLD,
-                text_color=st_fg,
-                fg_color=st_bg,
-                corner_radius=4,
-            ).grid(row=0, column=2, padx=(8, 0), sticky="ne")
+                st_badge = (
+                    Badge("Chưa làm", variant="warn", parent=card)
+                    if resp.user_answer == "(Chưa trả lời)"
+                    else Badge("Đã trả lời", variant="primary", parent=card)
+                )
+            hdr.addWidget(st_badge, 0, Qt.AlignmentFlag.AlignTop)
 
-        Divider(card).grid(row=1, column=0, sticky="ew", padx=T.PADDING_INNER)
+        if self._on_review_question is not None:
+            open_btn = SecondaryButton("Chi tiết", parent=card, compact=True)
+            open_btn.setMinimumHeight(30)
+            open_btn.clicked.connect(lambda _=False, idx=q_index: self._on_review_question(idx))
+            hdr.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignTop)
 
-        # Đáp án
-        ans_frame = ctk.CTkFrame(card, fg_color="transparent")
-        ans_frame.grid(row=2, column=0, padx=T.PADDING_INNER, pady=8, sticky="ew")
-        ans_frame.columnconfigure(1, weight=1)
+        lay.addLayout(hdr)
+        lay.addWidget(Divider(card))
 
+        # Answers
+        ans_lay = QVBoxLayout()
+        ans_lay.setSpacing(6)
         if is_mc:
             choices = resp.choices if resp.choices is not None else (question.choices if question else None)
             user_display = _format_mc_value(resp.user_answer, question, include_text=True, choices=choices)
             correct_display = _format_mc_value(resp.correct_answer, question, include_text=True, choices=choices)
-            user_color = T.TEXT_SUCCESS if resp.is_correct else (
-                T.TEXT_WARNING if resp.user_answer == "(Chưa trả lời)" else T.TEXT_ERROR
+            user_color = (
+                str(t["ok"])
+                if resp.is_correct
+                else (str(t["warn"]) if resp.user_answer == "(Chưa trả lời)" else str(t["bad"]))
             )
-
-            ctk.CTkLabel(
-                ans_frame, text="Bạn chọn:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
-            ).grid(row=0, column=0, padx=(0, 8), pady=(0, 4), sticky="nw")
-            user_lbl = ctk.CTkLabel(
-                ans_frame, text=user_display, font=T.FONT_BODY_BOLD, text_color=user_color,
-                wraplength=300, justify="left", anchor="w",
-            )
-            user_lbl.grid(row=0, column=1, pady=(0, 4), sticky="ew")
-            bind_auto_wrap(card, user_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
-
-            ctk.CTkLabel(
-                ans_frame, text="Đáp án đúng:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
-            ).grid(row=1, column=0, padx=(0, 8), sticky="nw")
-            correct_lbl = ctk.CTkLabel(
-                ans_frame, text=correct_display, font=T.FONT_BODY_BOLD, text_color=T.TEXT_SUCCESS,
-                wraplength=300, justify="left", anchor="w",
-            )
-            correct_lbl.grid(row=1, column=1, sticky="ew")
-            bind_auto_wrap(card, correct_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
+            u_lbl_title = "Bạn chọn:"
+            c_lbl_title = "Đáp án đúng:"
         else:
             user_display = resp.user_answer
             correct_display = resp.correct_answer
-            user_color = T.TEXT_WARNING if resp.user_answer == "(Chưa trả lời)" else T.TEXT_PRIMARY
+            user_color = str(t["warn"]) if resp.user_answer == "(Chưa trả lời)" else str(t["ink"])
+            u_lbl_title = "Bài làm:"
+            c_lbl_title = "Đáp án mẫu:"
 
-            ctk.CTkLabel(
-                ans_frame, text="Bài làm:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
-            ).grid(row=0, column=0, padx=(0, 8), pady=(0, 4), sticky="nw")
-            user_lbl = ctk.CTkLabel(
-                ans_frame, text=user_display, font=T.FONT_BODY_BOLD, text_color=user_color,
-                wraplength=300, justify="left", anchor="w",
-            )
-            user_lbl.grid(row=0, column=1, pady=(0, 4), sticky="ew")
-            bind_auto_wrap(card, user_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
+        row_u = QHBoxLayout()
+        row_u.setSpacing(8)
+        lu = QLabel(u_lbl_title, card)
+        lu.setObjectName("MutedLabel")
+        lu.setFixedWidth(96)
+        row_u.addWidget(lu, 0, Qt.AlignmentFlag.AlignTop)
+        vu = QLabel(user_display, card)
+        vu.setWordWrap(True)
+        vu.setStyleSheet(f"color: {user_color}; font-weight: 600;")
+        row_u.addWidget(vu, 1)
+        ans_lay.addLayout(row_u)
 
-            ctk.CTkLabel(
-                ans_frame, text="Đáp án mẫu:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
-            ).grid(row=1, column=0, padx=(0, 8), sticky="nw")
-            correct_lbl = ctk.CTkLabel(
-                ans_frame, text=correct_display, font=T.FONT_BODY_BOLD, text_color=T.TEXT_SUCCESS,
-                wraplength=300, justify="left", anchor="w",
-            )
-            correct_lbl.grid(row=1, column=1, sticky="ew")
-            bind_auto_wrap(card, correct_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
+        row_c = QHBoxLayout()
+        row_c.setSpacing(8)
+        lc = QLabel(c_lbl_title, card)
+        lc.setObjectName("MutedLabel")
+        lc.setFixedWidth(96)
+        row_c.addWidget(lc, 0, Qt.AlignmentFlag.AlignTop)
+        vc = QLabel(correct_display, card)
+        vc.setWordWrap(True)
+        vc.setStyleSheet(f"color: {t['ok']}; font-weight: 600;")
+        row_c.addWidget(vc, 1)
+        ans_lay.addLayout(row_c)
 
-        # Giải thích
+        lay.addLayout(ans_lay)
+
         if resp.explanation:
-            Divider(card).grid(row=3, column=0, sticky="ew", padx=T.PADDING_INNER)
+            exp_title = QLabel("GIẢI THÍCH", card)
+            exp_title.setObjectName("MicroLabel")
+            lay.addWidget(exp_title)
+            lay.addWidget(ExplanationBox(resp.explanation, parent=card))
 
-            exp_frame = ctk.CTkFrame(card, fg_color="transparent")
-            exp_frame.grid(row=4, column=0, padx=T.PADDING_INNER, pady=(8, T.PADDING_INNER), sticky="ew")
-            exp_frame.columnconfigure(0, weight=1)
-
-            ctk.CTkLabel(
-                exp_frame,
-                text="Giải thích:",
-                font=T.FONT_SMALL_BOLD,
-                text_color=T.TEXT_SECONDARY,
-            ).grid(row=0, column=0, sticky="w", pady=(0, 4))
-
-            exp_lbl = ctk.CTkLabel(
-                exp_frame,
-                text=resp.explanation,
-                font=T.FONT_SMALL,
-                text_color=T.TEXT_SECONDARY,
-                wraplength=300,
-                justify="left",
-                anchor="w",
-            )
-            exp_lbl.grid(row=1, column=0, sticky="ew")
-            bind_auto_wrap(card, exp_lbl, horizontal_margin=T.PADDING_INNER * 2 + 12)
-        else:
-            ctk.CTkFrame(card, fg_color="transparent", height=8).grid(row=4, column=0)
+        return card

@@ -1,49 +1,61 @@
 """
-EssayView — Màn hình làm bài tự luận (v3).
-
-Luồng mỗi câu:
-  1. Hiển thị câu hỏi
-  2. User nhập câu trả lời vào TextArea
-  3. Bấm "Nộp bài & Chấm" → gọi grader trong thread riêng (không block UI)
-  4. Hiện kết quả: grade, điểm, nhận xét LLM, đáp án mẫu, giải thích
-  5. Bấm "Câu tiếp theo" → lặp lại
-  6. Sau câu cuối → on_finish(grades)
+EssayView — Màn hình làm bài tự luận có AI chấm (PySide6).
 """
 
+from __future__ import annotations
+
 import threading
-import customtkinter as ctk
 from typing import Callable, List, Optional
 
-from studykit.core.models import Question, GraderConfig, EssayGradeResult, GradeLevel
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QProgressBar,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from studykit.core.models import EssayGradeResult, GradeLevel, GraderConfig, Question
 from studykit.core.quiz_engine import QuizSession
 from . import theme as T
-from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, ProgressBar, QuestionMiniMap
-
+from .widgets import (
+    Badge,
+    Card,
+    Divider,
+    ExplanationBox,
+    PrimaryButton,
+    QuestionMiniMap,
+    SecondaryButton,
+)
 
 _GRADE_META = {
-    GradeLevel.EXCELLENT: ("🟢  XUẤT SẮC",  T.TEXT_SUCCESS,  T.BTN_CHOICE_CORRECT,  T.BTN_CHOICE_CORRECT_BORDER),
-    GradeLevel.GOOD:      ("🔵  TỐT",        T.TEXT_INFO,     T.BADGE_MIXED_BG,      T.TEXT_INFO),
-    GradeLevel.PARTIAL:   ("🟡  MỘT PHẦN",  T.TEXT_WARNING,  T.BADGE_ESSAY_BG,      T.TEXT_WARNING),
-    GradeLevel.INCORRECT: ("🔴  CHƯA ĐẠT",  T.TEXT_ERROR,    T.BTN_CHOICE_WRONG,    T.BTN_CHOICE_WRONG_BORDER),
+    GradeLevel.EXCELLENT: ("XUẤT SẮC", "ok"),
+    GradeLevel.GOOD: ("TỐT", "primary"),
+    GradeLevel.PARTIAL: ("MỘT PHẦN", "warn"),
+    GradeLevel.INCORRECT: ("CHƯA ĐẠT", "bad"),
 }
 
 
-class EssayView(ctk.CTkFrame):
-    """
-    Frame làm bài tự luận.
-    on_finish(grades: list[EssayGradeResult]) được gọi khi xong tất cả câu.
-    on_back() được gọi khi user thoát.
-    """
+class EssayView(QWidget):
+    """Frame làm bài tự luận tích hợp AI chấm."""
+
+    _grade_ready = Signal(object)
 
     def __init__(
         self,
-        master,
         session: QuizSession,
         grader_config: GraderConfig,
         on_finish: Callable[[List[EssayGradeResult]], None],
-        on_back: Callable,
+        on_back: Callable[[], None],
+        parent: Optional[QWidget] = None,
     ):
-        super().__init__(master, fg_color=T.BG_PRIMARY, corner_radius=0)
+        super().__init__(parent)
+        self.setObjectName("MainPage")
         self._session = session
         self._grader_config = grader_config
         self._on_finish = on_finish
@@ -52,116 +64,103 @@ class EssayView(ctk.CTkFrame):
         self._total = len(session.questions)
         self._current_q: Optional[Question] = None
         self._grades: List[EssayGradeResult] = []
-        self._grading = False  # đang chờ LLM không
+        self._grading = False
+        self._grade_ready.connect(self._on_grade_done)
 
-        self.columnconfigure(0, weight=1)
-        self.columnconfigure(1, weight=0)
-        self.rowconfigure(1, weight=1)
-
-        self._build_topbar()
-        self._build_body()
-        self._build_minimap()
-        self._build_bottombar()
+        self._build_ui()
         self._load_current_question()
 
-    # ── Build UI ─────────────────────────────────────────────────────────────
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-    def _build_topbar(self):
-        bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=56)
-        bar.grid(row=0, column=0, columnspan=2, sticky="ew")
-        bar.columnconfigure(1, weight=1)
+        bar = QFrame(self)
+        bar.setObjectName("HeaderBar")
+        bar.setFixedHeight(68)
+        b_lay = QHBoxLayout(bar)
+        b_lay.setContentsMargins(24, 12, 24, 12)
 
-        AppButton(
-            bar, text="← Thoát", command=self._confirm_back,
-            style="neutral", width=90, height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=0, padx=12, pady=10)
+        exit_btn = SecondaryButton("Thoát", parent=bar, icon_name="arrow-left", compact=True)
+        exit_btn.setMinimumHeight(40)
+        exit_btn.clicked.connect(self._confirm_back)
+        b_lay.addWidget(exit_btn)
+        b_lay.addStretch(1)
 
-        self._progress_label = ctk.CTkLabel(
-            bar, text="", font=T.FONT_BODY_BOLD, text_color=T.TEXT_PRIMARY
-        )
-        self._progress_label.grid(row=0, column=1, pady=10)
+        self._progress_label = QLabel("", bar)
+        self._progress_label.setObjectName("HeaderProgress")
+        b_lay.addWidget(self._progress_label)
+        b_lay.addStretch(1)
 
-        # Badge chế độ
-        ctk.CTkLabel(
-            bar,
-            text="  TỰ LUẬN + AI CHẤM  ",
-            font=T.FONT_SMALL_BOLD,
-            text_color=T.TEXT_WARNING,
-            fg_color=T.BG_CARD,
-            corner_radius=4,
-        ).grid(row=0, column=2, padx=12, pady=10)
+        b_lay.addWidget(Badge("TỰ LUẬN + AI CHẤM", variant="warn", parent=bar))
+        root.addWidget(bar)
 
-    def _build_body(self):
-        self._scroll = ctk.CTkScrollableFrame(
-            self, fg_color=T.BG_PRIMARY, corner_radius=0,
-            scrollbar_button_color=T.BG_CARD,
-            scrollbar_button_hover_color=T.BTN_PRIMARY,
-        )
-        self._scroll.grid(row=1, column=0, sticky="nsew")
-        self._scroll.columnconfigure(0, weight=1)
+        self._progress_bar = QProgressBar(self)
+        self._progress_bar.setObjectName("QuizTopProgress")
+        self._progress_bar.setTextVisible(False)
+        self._progress_bar.setRange(0, 1000)
+        root.addWidget(self._progress_bar)
 
-    def _build_minimap(self):
+        body_host = QWidget(self)
+        body_lay = QHBoxLayout(body_host)
+        body_lay.setContentsMargins(24, 22, 24, 16)
+        body_lay.setSpacing(24)
+
+        self._scroll = QScrollArea(body_host)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._body_container = QWidget()
+        self._body_container.setObjectName("ScrollContent")
+        self._body_lay = QVBoxLayout(self._body_container)
+        self._body_lay.setContentsMargins(0, 0, 6, 8)
+        self._body_lay.setSpacing(14)
+        self._scroll.setWidget(self._body_container)
+        body_lay.addWidget(self._scroll, 1)
+
         self._minimap = QuestionMiniMap(
-            self,
             total=self._total,
             on_select=None,
             columns=5,
             show_correctness=False,
+            parent=body_host,
         )
-        self._minimap.grid(
-            row=1, column=1, sticky="ne",
-            padx=(0, T.PADDING_OUTER), pady=(T.PADDING_OUTER, T.PADDING_OUTER),
-        )
+        body_lay.addWidget(self._minimap, 0, Qt.AlignmentFlag.AlignTop)
+        root.addWidget(body_host, 1)
 
-    def _update_minimap(self, answered_current: bool = False):
-        if not hasattr(self, "_minimap") or self._minimap is None:
-            return
+        bottom = QWidget(self)
+        bot_lay = QHBoxLayout(bottom)
+        bot_lay.setContentsMargins(24, 8, 24, 20)
+        bot_lay.setSpacing(12)
+        bot_lay.addStretch(1)
+
+        self._submit_btn = PrimaryButton("Nộp bài & Chấm", parent=bottom, icon_name="check")
+        self._submit_btn.clicked.connect(self._submit_answer)
+        bot_lay.addWidget(self._submit_btn)
+
+        self._next_btn = SecondaryButton("Câu tiếp theo →", parent=bottom)
+        self._next_btn.clicked.connect(self._next_question)
+        self._next_btn.hide()
+        bot_lay.addWidget(self._next_btn)
+        bot_lay.addStretch(1)
+        root.addWidget(bottom)
+
+    def _update_minimap(self, answered_current: bool = False) -> None:
         done = len(self._grades)
         states = ["answered" if i < done else "unanswered" for i in range(self._total)]
         current_idx = max(0, self._session.current_index - 1) if answered_current else self._session.current_index
-        self._minimap.update_states(
-            current_index=current_idx,
-            states=states,
-            answered_count=done,
-        )
+        self._minimap.update_states(current_index=current_idx, states=states, answered_count=done)
 
-    def _build_bottombar(self):
-        bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=64)
-        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
-        bar.columnconfigure(0, weight=1)
-
-        self._progress_bar = ProgressBar(bar)
-        self._progress_bar.grid(row=0, column=0, columnspan=3, sticky="ew")
-        self._progress_bar.set(0)
-
-        btn_frame = ctk.CTkFrame(bar, fg_color="transparent")
-        btn_frame.grid(row=1, column=0, columnspan=3, pady=(8, 8))
-
-        self._submit_btn = AppButton(
-            btn_frame, text="📤  Nộp bài & Chấm",
-            command=self._submit_answer,
-            style="primary", width=180, height=T.BTN_HEIGHT_SM,
-        )
-        self._submit_btn.grid(row=0, column=0, padx=8)
-
-        self._next_btn = AppButton(
-            btn_frame, text="Câu tiếp theo →",
-            command=self._next_question,
-            style="secondary", width=160, height=T.BTN_HEIGHT_SM,
-        )
-        self._next_btn.grid(row=0, column=1, padx=8)
-        self._next_btn.grid_remove()
-
-    # ── Render câu hỏi ───────────────────────────────────────────────────────
-
-    def _clear_body(self):
-        for w in self._scroll.winfo_children():
-            w.destroy()
+    def _clear_body(self) -> None:
+        while self._body_lay.count():
+            item = self._body_lay.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
         self._grading = False
-        self._submit_btn.configure(state="normal", text="📤  Nộp bài & Chấm")
-        self._next_btn.grid_remove()
+        self._submit_btn.setEnabled(True)
+        self._submit_btn.setText("Nộp bài & Chấm")
+        self._next_btn.hide()
 
-    def _load_current_question(self):
+    def _load_current_question(self) -> None:
         self._clear_body()
         q = self._session.get_next_question()
         if q is None:
@@ -170,244 +169,145 @@ class EssayView(ctk.CTkFrame):
 
         self._current_q = q
         idx = self._session.current_index + 1
-
-        self._progress_label.configure(text=f"Câu {idx} / {self._total}")
-        self._progress_bar.set((idx - 1) / self._total)
+        self._progress_label.setText(f"Câu {idx} / {self._total}")
+        self._progress_bar.setValue(round(((idx - 1) / self._total) * 1000) if self._total else 0)
         self._update_minimap(answered_current=False)
 
-        outer = ctk.CTkFrame(self._scroll, fg_color="transparent")
-        outer.grid(row=0, column=0, sticky="nsew", padx=T.PADDING_OUTER, pady=T.PADDING_OUTER)
-        outer.columnconfigure(0, weight=1)
+        q_card = Card(self._body_container, variant="default", shadow=True)
+        q_lay = QVBoxLayout(q_card)
+        q_lay.setContentsMargins(24, 22, 24, 22)
+        q_lbl = QLabel(q.content, q_card)
+        q_lbl.setObjectName("QuestionText")
+        q_lbl.setWordWrap(True)
+        q_lay.addWidget(q_lbl)
+        self._body_lay.addWidget(q_card)
 
-        # Câu hỏi card
-        q_card = Card(outer, color=T.BG_SECONDARY)
-        q_card.grid(row=0, column=0, sticky="ew", pady=(0, 16))
-        q_card.columnconfigure(0, weight=1)
+        lbl = QLabel("Nhập câu trả lời của bạn bên dưới:", self._body_container)
+        lbl.setObjectName("MutedLabel")
+        self._body_lay.addWidget(lbl)
 
-        ctk.CTkLabel(
-            q_card, text=q.content,
-            font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-            wraplength=700, justify="left", anchor="nw",
-        ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
+        self._answer_box = QPlainTextEdit(self._body_container)
+        self._answer_box.setObjectName("CodeEditor")
+        self._answer_box.setMinimumHeight(180)
+        self._body_lay.addWidget(self._answer_box)
 
-        # Label hướng dẫn
-        ctk.CTkLabel(
-            outer,
-            text="✏️  Nhập câu trả lời của bạn bên dưới:",
-            font=T.FONT_SMALL_BOLD, text_color=T.TEXT_SECONDARY,
-        ).grid(row=1, column=0, sticky="w", pady=(0, 6))
+        self._warn_lbl = QLabel("", self._body_container)
+        self._warn_lbl.setObjectName("ErrorLabel")
+        self._warn_lbl.hide()
+        self._body_lay.addWidget(self._warn_lbl)
 
-        # TextArea nhập bài
-        self._answer_box = ctk.CTkTextbox(
-            outer,
-            height=180,
-            font=T.FONT_BODY,
-            fg_color=T.BG_SECONDARY,
-            text_color=T.TEXT_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            border_width=1,
-            corner_radius=8,
-            wrap="word",
-        )
-        self._answer_box.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        self._answer_box.focus()
+        self._result_wrap = QWidget(self._body_container)
+        self._result_lay = QVBoxLayout(self._result_wrap)
+        self._result_lay.setContentsMargins(0, 4, 0, 0)
+        self._result_lay.setSpacing(10)
+        self._result_wrap.hide()
+        self._body_lay.addWidget(self._result_wrap)
+        self._body_lay.addStretch(1)
+        self._answer_box.setFocus()
 
-        # Vùng kết quả (lấp đầy sau khi chấm)
-        self._result_frame = ctk.CTkFrame(outer, fg_color="transparent")
-        self._result_frame.grid(row=3, column=0, sticky="ew")
-        self._result_frame.columnconfigure(0, weight=1)
-
-    # ── Logic chấm ───────────────────────────────────────────────────────────
-
-    def _submit_answer(self):
-        if self._grading:
+    def _submit_answer(self) -> None:
+        if self._grading or self._current_q is None:
             return
-
-        user_text = self._answer_box.get("0.0", "end").strip()
+        user_text = self._answer_box.toPlainText().strip()
         if not user_text:
-            self._show_inline_warning("Vui lòng nhập câu trả lời trước khi nộp.")
+            self._warn_lbl.setText("Vui lòng nhập câu trả lời trước khi nộp.")
+            self._warn_lbl.show()
+            QTimer.singleShot(3000, self._warn_lbl.hide)
             return
 
         self._grading = True
-        self._answer_box.configure(state="disabled")
-        self._submit_btn.configure(state="disabled", text="⏳  Đang chấm...")
+        self._answer_box.setReadOnly(True)
+        self._submit_btn.setEnabled(False)
+        self._submit_btn.setText("Đang chấm...")
 
-        # Gọi grader trong thread riêng để không block UI
-        def _grade_thread():
+        q = self._current_q
+
+        def _grade_thread() -> None:
             from studykit.core.grader import grade_essay
-            result = grade_essay(self._current_q, user_text, self._grader_config)
-            # Cập nhật UI phải chạy trên main thread
-            self.after(0, lambda: self._on_grade_done(result))
+            result = grade_essay(q, user_text, self._grader_config)
+            self._grade_ready.emit(result)
 
         threading.Thread(target=_grade_thread, daemon=True).start()
 
-    def _on_grade_done(self, grade_result: EssayGradeResult):
-        """Callback trên main thread sau khi LLM trả kết quả."""
+    def _on_grade_done(self, grade_result: EssayGradeResult) -> None:
         self._grading = False
         self._grades.append(grade_result)
-
-        # Submit engine (không cần chấm, chỉ để tịnh tiến index)
         self._session.submit_answer(grade_result.user_answer)
         self._update_minimap(answered_current=True)
 
-        self._submit_btn.configure(state="disabled", text="✓  Đã nộp")
+        self._submit_btn.setText("Đã nộp")
         self._render_grade_result(grade_result)
 
-        # Hiện nút next
         is_last = self._session.current_index >= self._total
-        self._next_btn.configure(
-            text="🏁  Xem kết quả" if is_last else "Câu tiếp theo →"
-        )
-        self._next_btn.grid()
+        self._next_btn.setText("Xem kết quả" if is_last else "Câu tiếp theo →")
+        self._next_btn.show()
 
-        # Scroll xuống để thấy kết quả
-        self.after(100, lambda: self._scroll._parent_canvas.yview_moveto(1.0))
-
-    def _render_grade_result(self, g: EssayGradeResult):
-        """Render kết quả chấm vào result_frame."""
-        container = self._result_frame
-        container.columnconfigure(0, weight=1)
-
-        Divider(container).grid(row=0, column=0, sticky="ew", pady=(8, 12))
-
+    def _render_grade_result(self, g: EssayGradeResult) -> None:
+        self._result_lay.addWidget(Divider(self._result_wrap))
         if g.error:
-            # Lỗi API
-            err_card = Card(container, color=T.BTN_CHOICE_WRONG)
-            err_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
-            err_card.columnconfigure(0, weight=1)
-            ctk.CTkLabel(
-                err_card,
-                text=f"⚠  {g.error}",
-                font=T.FONT_BODY, text_color=T.TEXT_WARNING,
-                wraplength=680, justify="left",
-            ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
-            current_row = 2
+            err = QLabel(g.error, self._result_wrap)
+            err.setObjectName("ErrorLabel")
+            err.setWordWrap(True)
+            self._result_lay.addWidget(err)
         else:
-            # Grade badge
-            label, text_color, bg_color, border_color = _GRADE_META.get(
-                g.grade, ("⚪ KHÔNG RÕ", T.TEXT_SECONDARY, T.BG_CARD, T.BORDER_DEFAULT)
-            )
+            label, variant = _GRADE_META.get(g.grade, ("KHÔNG RÕ", "neutral"))
+            row = QHBoxLayout()
+            row.addWidget(Badge(f"{label} · {g.score_pct}/100", variant=variant, parent=self._result_wrap))
+            row.addStretch(1)
+            self._result_lay.addLayout(row)
 
-            grade_card = ctk.CTkFrame(
-                container, fg_color=bg_color, corner_radius=T.CORNER_RADIUS,
-                border_width=1, border_color=border_color,
-            )
-            grade_card.grid(row=1, column=0, sticky="ew", pady=(0, 12))
-            grade_card.columnconfigure(0, weight=1)
-            grade_card.columnconfigure(1, weight=0)
-
-            ctk.CTkLabel(
-                grade_card, text=label,
-                font=T.FONT_HEADING, text_color=text_color,
-            ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="w")
-
-            ctk.CTkLabel(
-                grade_card,
-                text=f"  {g.score_pct}/100  ",
-                font=(T.FONT_FAMILY, 20, "bold"), text_color=text_color,
-                fg_color=T.BG_PRIMARY, corner_radius=6,
-            ).grid(row=0, column=1, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="e")
-
-            # Nhận xét LLM
             if g.feedback:
-                ctk.CTkLabel(
-                    container,
-                    text="💬  Nhận xét của AI:",
-                    font=T.FONT_SMALL_BOLD, text_color=T.TEXT_SECONDARY,
-                ).grid(row=2, column=0, sticky="w", pady=(0, 4))
+                fb_title = QLabel("NHẬN XÉT CỦA AI", self._result_wrap)
+                fb_title.setObjectName("MicroLabel")
+                self._result_lay.addWidget(fb_title)
+                fb_lbl = QLabel(g.feedback, self._result_wrap)
+                fb_lbl.setObjectName("BodyLabel")
+                fb_lbl.setWordWrap(True)
+                self._result_lay.addWidget(fb_lbl)
 
-                ctk.CTkLabel(
-                    container,
-                    text=g.feedback,
-                    font=T.FONT_BODY, text_color=T.TEXT_PRIMARY,
-                    wraplength=700, justify="left", anchor="nw",
-                ).grid(row=3, column=0, sticky="ew", pady=(0, 12))
+        ans_title = QLabel("ĐÁP ÁN MẪU", self._result_wrap)
+        ans_title.setObjectName("MicroLabel")
+        self._result_lay.addWidget(ans_title)
+        self._result_lay.addWidget(ExplanationBox(str(g.reference_answer), parent=self._result_wrap))
 
-            current_row = 4
-
-        # Đáp án mẫu
-        ctk.CTkLabel(
-            container,
-            text="📖  Đáp án mẫu:",
-            font=T.FONT_SMALL_BOLD, text_color=T.TEXT_SECONDARY,
-        ).grid(row=current_row, column=0, sticky="w", pady=(0, 4))
-
-        ans_card = ctk.CTkFrame(
-            container, fg_color=T.BG_CARD, corner_radius=8,
-            border_width=1, border_color=T.BORDER_SUCCESS,
-        )
-        ans_card.grid(row=current_row + 1, column=0, sticky="ew", pady=(0, 12))
-        ans_card.columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            ans_card,
-            text=str(g.reference_answer),
-            font=T.FONT_BODY, text_color=T.TEXT_SUCCESS,
-            wraplength=680, justify="left", anchor="nw",
-        ).grid(row=0, column=0, padx=T.PADDING_INNER, pady=T.PADDING_INNER, sticky="ew")
-
-        # Giải thích gốc từ testbank
         if g.explanation:
-            ctk.CTkLabel(
-                container,
-                text="📝  Giải thích:",
-                font=T.FONT_SMALL_BOLD, text_color=T.TEXT_SECONDARY,
-            ).grid(row=current_row + 2, column=0, sticky="w", pady=(0, 4))
+            exp_title = QLabel("GIẢI THÍCH", self._result_wrap)
+            exp_title.setObjectName("MicroLabel")
+            self._result_lay.addWidget(exp_title)
+            self._result_lay.addWidget(ExplanationBox(g.explanation, parent=self._result_wrap))
 
-            ctk.CTkLabel(
-                container,
-                text=g.explanation,
-                font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY,
-                wraplength=700, justify="left", anchor="nw",
-            ).grid(row=current_row + 3, column=0, sticky="ew", pady=(0, 12))
+        self._result_wrap.show()
 
-    def _show_inline_warning(self, msg: str):
-        """Hiện cảnh báo nhỏ gần nút submit."""
-        warn = ctk.CTkLabel(
-            self._result_frame,
-            text=f"⚠  {msg}",
-            font=T.FONT_SMALL, text_color=T.TEXT_WARNING,
-        )
-        warn.grid(row=99, column=0, sticky="w", pady=4)
-        self.after(3000, warn.destroy)
-
-    # ── Điều hướng ───────────────────────────────────────────────────────────
-
-    def _next_question(self):
+    def _next_question(self) -> None:
         if self._session.current_index >= self._total:
             self._finish()
         else:
             self._load_current_question()
 
-    def _finish(self):
-        self._progress_bar.set(1.0)
+    def _finish(self) -> None:
+        self._progress_bar.setValue(1000)
         self._on_finish(self._grades)
 
-    def _confirm_back(self):
-        dialog = ctk.CTkToplevel(self)
-        dialog.title("Xác nhận thoát")
-        dialog.geometry("340x160")
-        dialog.resizable(False, False)
-        dialog.configure(fg_color=T.BG_SECONDARY)
-        dialog.grab_set()
-        dialog.focus()
+    def _confirm_back(self) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Xác nhận thoát")
+        dlg.setFixedWidth(380)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(24, 22, 24, 20)
+        lay.setSpacing(14)
 
-        ctk.CTkLabel(
-            dialog,
-            text="Bạn chắc chắn muốn thoát?\nTiến độ hiện tại sẽ không được lưu.",
-            font=T.FONT_BODY, text_color=T.TEXT_PRIMARY, justify="center",
-        ).pack(pady=(24, 16))
+        body = QLabel("Bạn chắc chắn muốn thoát?\nTiến độ hiện tại sẽ không được lưu.", dlg)
+        body.setObjectName("BodyLabel")
+        body.setWordWrap(True)
+        lay.addWidget(body)
 
-        btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
-        btn_frame.pack()
-
-        AppButton(
-            btn_frame, text="Tiếp tục làm", command=dialog.destroy,
-            style="secondary", width=130, height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=0, padx=8)
-
-        AppButton(
-            btn_frame, text="Thoát",
-            command=lambda: (dialog.destroy(), self._on_back()),
-            style="danger", width=130, height=T.BTN_HEIGHT_SM,
-        ).grid(row=0, column=1, padx=8)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        c_btn = SecondaryButton("Tiếp tục làm", parent=dlg, compact=True)
+        c_btn.clicked.connect(dlg.reject)
+        btns.addWidget(c_btn)
+        e_btn = PrimaryButton("Thoát", parent=dlg, danger=True)
+        e_btn.clicked.connect(lambda: (dlg.accept(), self._on_back()))
+        btns.addWidget(e_btn)
+        lay.addLayout(btns)
+        dlg.exec()

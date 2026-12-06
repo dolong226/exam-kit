@@ -1,11 +1,29 @@
 """
-Các widget tái sử dụng cho toàn bộ GUI.
-Tất cả đều kế thừa CustomTkinter và áp dụng theme thống nhất.
+Các widget tái sử dụng cho Exam Kit (PySide6).
+Tất cả màu sắc đọc từ theme tokens (`studykit.gui.theme`) và dùng QSS dynamic properties.
 """
 
-import tkinter
-import customtkinter as ctk
+from __future__ import annotations
+
 from typing import Callable, List, Optional
+
+from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QComboBox,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
 from . import theme as T
 
 
@@ -19,637 +37,717 @@ def format_duration(seconds: int) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-class AppButton(ctk.CTkButton):
-    """Nút bấm chuẩn với 3 kiểu: primary / secondary / neutral."""
+def repolish(widget: QWidget) -> None:
+    """Ép Qt tính lại QSS khi thay đổi thuộc tính động (property)."""
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
+    widget.update()
 
-    STYLES = {
-        "primary": {
-            "fg_color": T.BTN_PRIMARY,
-            "hover_color": T.BTN_PRIMARY_HOVER,
-            "text_color": T.BTN_PRIMARY_TEXT,
-            "border_width": 0,
-        },
-        "secondary": {
-            "fg_color": T.BTN_SECONDARY,
-            "hover_color": T.BTN_SECONDARY_HOVER,
-            "text_color": T.BTN_SECONDARY_TEXT,
-            "border_width": 1,
-            "border_color": T.BORDER_DEFAULT,
-        },
-        "neutral": {
-            "fg_color": T.BTN_NEUTRAL,
-            "hover_color": T.BTN_NEUTRAL_HOVER,
-            "text_color": T.BTN_NEUTRAL_TEXT,
-            "border_width": 1,
-            "border_color": T.BORDER_DEFAULT,
-        },
-        "success": {
-            "fg_color": T.BTN_SUCCESS,
-            "hover_color": ("#14966a", "#3ab890"),
-            "text_color": T.BTN_SUCCESS_TEXT,
-            "border_width": 0,
-        },
-        "danger": {
-            "fg_color": T.BTN_PRIMARY,
-            "hover_color": T.BTN_PRIMARY_HOVER,
-            "text_color": T.BTN_PRIMARY_TEXT,
-            "border_width": 0,
-        },
-    }
+
+def apply_card_shadow(widget: QWidget, blur: int = 26, offset_y: int = 4) -> QGraphicsDropShadowEffect:
+    """Gắn hiệu ứng đổ bóng nhẹ (blur lớn, độ mờ thấp) cho Card."""
+    effect = QGraphicsDropShadowEffect(widget)
+    effect.setBlurRadius(blur)
+    effect.setOffset(0, offset_y)
+    r, g, b, a = T.get_tokens()["shadow"]  # type: ignore[misc]
+    effect.setColor(QColor(r, g, b, a))
+    widget.setGraphicsEffect(effect)
+    return effect
+
+
+class Card(QFrame):
+    """Khung card bo góc 16-18px với đổ bóng nhẹ và hỗ trợ variant ('default'|'soft'|'chip'|'banner'|'mono')."""
 
     def __init__(
         self,
-        master,
-        text: str,
-        command: Optional[Callable] = None,
-        style: str = "primary",
-        width: int = 140,
-        height: int = T.BTN_HEIGHT,
-        font=None,
-        **kwargs,
+        parent: Optional[QWidget] = None,
+        variant: str = "default",
+        shadow: bool = True,
     ):
-        s = self.STYLES.get(style, self.STYLES["primary"])
-        super().__init__(
-            master,
-            text=text,
-            command=command,
-            width=width,
-            height=height,
-            corner_radius=T.BTN_CORNER,
-            font=font or T.FONT_BODY_BOLD,
-            **s,
-            **kwargs,
-        )
+        super().__init__(parent)
+        self.setObjectName("Card")
+        self._variant = variant
+        self._shadow_effect: Optional[QGraphicsDropShadowEffect] = None
+        if variant != "default":
+            self.setProperty("variant", variant)
+        if shadow and variant == "default":
+            self._shadow_effect = apply_card_shadow(self)
+
+    def set_variant(self, variant: str) -> None:
+        self._variant = variant
+        self.setProperty("variant", None if variant == "default" else variant)
+        repolish(self)
+
+    def refresh_theme(self) -> None:
+        if self._shadow_effect is not None:
+            r, g, b, a = T.get_tokens()["shadow"]  # type: ignore[misc]
+            self._shadow_effect.setColor(QColor(r, g, b, a))
+        repolish(self)
 
 
-class Card(ctk.CTkFrame):
-    """Frame dạng card với bo góc và màu nền card."""
+class PrimaryButton(QPushButton):
+    """Nút chính bo 12px, cao 44px, chữ trắng; hỗ trợ icon SVG và chế độ danger (#E11D48)."""
 
-    def __init__(self, master, color: str = T.BG_SECONDARY, **kwargs):
-        super().__init__(
-            master,
-            fg_color=color,
-            corner_radius=T.CORNER_RADIUS,
-            **kwargs,
-        )
+    def __init__(
+        self,
+        text: str = "",
+        parent: Optional[QWidget] = None,
+        icon_name: Optional[str] = None,
+        danger: bool = False,
+        icon_size: int = 18,
+    ):
+        super().__init__(text, parent)
+        self.setObjectName("PrimaryButton")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMinimumHeight(44)
+        self._icon_name = icon_name
+        self._danger = danger
+        self._icon_size = icon_size
+        if danger:
+            self.setProperty("danger", "true")
+        self.refresh_theme()
 
+    def set_danger(self, danger: bool) -> None:
+        self._danger = danger
+        self.setProperty("danger", "true" if danger else None)
+        repolish(self)
 
-class SectionLabel(ctk.CTkLabel):
-    """Label tiêu đề section."""
+    def set_icon_name(self, icon_name: Optional[str]) -> None:
+        self._icon_name = icon_name
+        self.refresh_theme()
 
-    def __init__(self, master, text: str, **kwargs):
-        super().__init__(
-            master,
-            text=text,
-            font=T.FONT_HEADING,
-            text_color=T.TEXT_ACCENT,
-            **kwargs,
-        )
-
-
-class BodyLabel(ctk.CTkLabel):
-    """Label nội dung thông thường."""
-
-    def __init__(self, master, text: str, secondary: bool = False, **kwargs):
-        super().__init__(
-            master,
-            text=text,
-            font=T.FONT_BODY,
-            text_color=T.TEXT_SECONDARY if secondary else T.TEXT_PRIMARY,
-            **kwargs,
-        )
-
-
-class ProgressBar(ctk.CTkProgressBar):
-    """Thanh tiến trình có màu accent."""
-
-    def __init__(self, master, **kwargs):
-        super().__init__(
-            master,
-            height=T.PROGRESS_HEIGHT,
-            corner_radius=3,
-            fg_color=T.BG_CARD,
-            progress_color=T.BTN_PRIMARY,
-            **kwargs,
-        )
+    def refresh_theme(self) -> None:
+        if self._icon_name:
+            self.setIcon(T.svg_icon(self._icon_name, "#FFFFFF"))
+            self.setIconSize(QSize(self._icon_size, self._icon_size))
+        else:
+            self.setIcon(self.icon() if not self._icon_name else self.icon())
+        repolish(self)
 
 
-class Divider(ctk.CTkFrame):
-    """Đường kẻ ngang phân cách."""
+class SecondaryButton(QPushButton):
+    """Nút phụ bo 12px, hỗ trợ dạng tiêu chuẩn (44px), compact (36px) hoặc chỉ có icon (40x40)."""
 
-    def __init__(self, master, **kwargs):
-        super().__init__(
-            master,
-            height=1,
-            fg_color=T.BORDER_DEFAULT,
-            corner_radius=0,
-            **kwargs,
-        )
+    def __init__(
+        self,
+        text: str = "",
+        parent: Optional[QWidget] = None,
+        icon_name: Optional[str] = None,
+        compact: bool = False,
+        icon_only: bool = False,
+        icon_size: int = 18,
+        muted_icon: bool = False,
+    ):
+        super().__init__(text, parent)
+        self.setObjectName("SecondaryButton")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._icon_name = icon_name
+        self._icon_size = icon_size
+        self._muted_icon = muted_icon
+        if icon_only:
+            self.setProperty("iconOnly", "true")
+            self.setFixedSize(40, 40)
+        elif compact:
+            self.setProperty("compact", "true")
+            self.setMinimumHeight(36)
+        else:
+            self.setMinimumHeight(44)
+        self.refresh_theme()
 
+    def set_icon_name(self, icon_name: Optional[str]) -> None:
+        self._icon_name = icon_name
+        self.refresh_theme()
 
-class ScoreChip(ctk.CTkLabel):
-    """Badge hiển thị điểm ở góc màn hình quiz."""
-
-    def __init__(self, master, score_str: str = "0/0", **kwargs):
-        super().__init__(
-            master,
-            text=f"  {score_str}  ",
-            font=T.FONT_SMALL_BOLD,
-            text_color=T.TEXT_SECONDARY,
-            fg_color=T.BG_CARD,
-            corner_radius=6,
-            **kwargs,
-        )
-
-    def update_score(self, correct: int, total: int):
-        self.configure(text=f"  ✓ {correct}/{total}  ")
-
-
-class ExplanationBox(ctk.CTkTextbox):
-    """Hộp hiển thị giải thích (read-only)."""
-
-    def __init__(self, master, text: str, **kwargs):
-        super().__init__(
-            master,
-            font=T.FONT_MONO,
-            fg_color=T.BG_PRIMARY,
-            text_color=T.TEXT_PRIMARY,
-            border_color=T.BORDER_DEFAULT,
-            border_width=1,
-            corner_radius=8,
-            wrap="word",
-            state="normal",
-            **kwargs,
-        )
-        self.insert("0.0", text)
-        self.configure(state="disabled")
+    def refresh_theme(self) -> None:
+        if self._icon_name:
+            tokens = T.get_tokens()
+            col = str(tokens["muted"] if self._muted_icon else tokens["ink"])
+            self.setIcon(T.svg_icon(self._icon_name, col))
+            self.setIconSize(QSize(self._icon_size, self._icon_size))
+        repolish(self)
 
 
-_AUTO_WRAP_REFRESHERS: List[Callable[[], bool]] = []
+class Badge(QLabel):
+    """Nhãn pill hiển thị loại đề hoặc trạng thái ('primary'|'soft'|'ok'|'bad'|'warn'|'neutral')."""
+
+    def __init__(
+        self,
+        text: str = "",
+        variant: str = "primary",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(text, parent)
+        self.setObjectName("Badge")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setProperty("variant", variant)
+
+    def set_variant(self, variant: str) -> None:
+        self.setProperty("variant", variant)
+        repolish(self)
 
 
-def refresh_all_auto_wraps() -> None:
-    """Cập nhật lại wraplength cho tất cả label đang hiển thị sau khi đổi zoom."""
-    alive: List[Callable[[], bool]] = []
-    for fn in _AUTO_WRAP_REFRESHERS:
-        try:
-            if fn():
-                alive.append(fn)
-        except Exception:
-            pass
-    _AUTO_WRAP_REFRESHERS[:] = alive
+class HeaderPill(QFrame):
+    """Pill hiển thị trạng thái trên Header (đồng hồ, số câu đã làm, số câu đúng)."""
+
+    def __init__(
+        self,
+        icon_name: Optional[str],
+        text: str = "",
+        variant: str = "neutral",
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("HeaderPill")
+        self._icon_name = icon_name
+        self._variant = variant
+        if variant != "neutral":
+            self.setProperty("variant", variant)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 6, 14, 6)
+        layout.setSpacing(7)
+
+        self._icon_lbl = QLabel(self)
+        self._icon_lbl.setFixedSize(16, 16)
+        if not icon_name:
+            self._icon_lbl.hide()
+        layout.addWidget(self._icon_lbl)
+
+        self._text_lbl = QLabel(text, self)
+        layout.addWidget(self._text_lbl)
+
+        self.setFixedHeight(36)
+        self.refresh_theme()
+
+    def set_text(self, text: str) -> None:
+        self._text_lbl.setText(text)
+
+    def text(self) -> str:
+        return self._text_lbl.text()
+
+    def set_variant(self, variant: str) -> None:
+        self._variant = variant
+        self.setProperty("variant", None if variant == "neutral" else variant)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        t = T.get_tokens()
+        color_map = {
+            "ok": str(t["ok"]),
+            "warn": str(t["warn"]),
+            "bad": str(t["bad"]),
+            "neutral": str(t["ink"]),
+        }
+        fg = color_map.get(self._variant, str(t["ink"]))
+        if self._icon_name:
+            icon_col = str(t["primary"]) if (self._variant == "neutral" and self._icon_name == "clock") else fg
+            self._icon_lbl.setPixmap(T.svg_pixmap(self._icon_name, icon_col, size=16))
+            self._icon_lbl.show()
+        else:
+            self._icon_lbl.hide()
+        self._text_lbl.setStyleSheet(f"color: {fg}; font-weight: 600; background: transparent;")
+        repolish(self)
 
 
-def bind_auto_wrap(
-    container: ctk.CTkBaseClass,
-    label: ctk.CTkLabel,
-    horizontal_margin: int = T.PADDING_INNER * 2 + 12,
-    min_wrap: int = 140,
-) -> None:
-    """Tự động cập nhật wraplength của label theo chiều rộng hiện tại của container."""
-    last_wrap = [0]
-    pending_after: List[Optional[str]] = [None]
-    pending_width = [0]
+class Switch(QAbstractButton):
+    """Công tắc bật/tắt mượt mà theo theme, hỗ trợ bàn phím (Space/Enter) và focus ring."""
 
-    def _apply_width(pixel_width: int, force: bool = False) -> None:
-        if pixel_width <= 120:
+    def __init__(self, parent: Optional[QWidget] = None, checked: bool = False):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setFixedSize(46, 26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._thumb_pos: float = 1.0 if checked else 0.0
+        self._anim = QPropertyAnimation(self, b"thumb_pos", self)
+        self._anim.setDuration(140)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.setChecked(checked)
+        self.toggled.connect(self._animate_to)
+
+    def _get_thumb_pos(self) -> float:
+        return self._thumb_pos
+
+    def _set_thumb_pos(self, val: float) -> None:
+        self._thumb_pos = val
+        self.update()
+
+    thumb_pos = Property(float, _get_thumb_pos, _set_thumb_pos)
+
+    def _animate_to(self, checked: bool) -> None:
+        self._anim.stop()
+        self._anim.setStartValue(self._thumb_pos)
+        self._anim.setEndValue(1.0 if checked else 0.0)
+        self._anim.start()
+
+    def setChecked(self, checked: bool) -> None:
+        super().setChecked(checked)
+        if not self._anim.state() == QPropertyAnimation.State.Running:
+            self._thumb_pos = 1.0 if checked else 0.0
+            self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(46, 26)
+
+    def paintEvent(self, _event) -> None:
+        t = T.get_tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        if self.hasFocus():
+            pen = QPen(QColor(str(t["focus_ring"])), 2)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(1, 1, self.width() - 2, self.height() - 2), 12, 12)
+
+        track_rect = QRectF(3, 3, self.width() - 6, self.height() - 6)
+        if not self.isEnabled():
+            track_color = QColor(str(t["line"]))
+        elif self.isChecked():
+            track_color = QColor(str(t["primary"]))
+        else:
+            track_color = QColor(str(t["switch_track"]))
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track_color)
+        p.drawRoundedRect(track_rect, track_rect.height() / 2, track_rect.height() / 2)
+
+        margin = 3.0
+        diameter = track_rect.height() - margin * 2
+        x_start = track_rect.left() + margin
+        x_end = track_rect.right() - margin - diameter
+        x = x_start + (x_end - x_start) * self._thumb_pos
+        y = track_rect.top() + margin
+
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QRectF(x, y, diameter, diameter))
+
+
+class Segmented(QFrame):
+    """Control phân đoạn dạng pill ('Ôn tập | Kiểm tra', 'Trắc nghiệm | Tự luận')."""
+
+    changed = Signal(str)
+
+    def __init__(
+        self,
+        options: List[str],
+        default: Optional[str] = None,
+        on_change: Optional[Callable[[str], None]] = None,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("SegmentedContainer")
+        self._options = list(options)
+        self._buttons: dict[str, QPushButton] = {}
+        self._value = default if default in self._options else (self._options[0] if self._options else "")
+        if on_change is not None:
+            self.changed.connect(on_change)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(4)
+
+        for opt in self._options:
+            btn = QPushButton(opt, self)
+            btn.setObjectName("SegmentBtn")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(lambda _=False, v=opt: self.set_value(v, emit=True))
+            layout.addWidget(btn)
+            self._buttons[opt] = btn
+
+        self._sync_buttons()
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, value: str, emit: bool = False) -> None:
+        if value not in self._buttons:
             return
-        try:
-            if not container.winfo_exists() or not label.winfo_exists():
-                return
-            scaling = container._get_widget_scaling() or 1.0
-        except Exception:
+        changed = value != self._value
+        self._value = value
+        self._sync_buttons()
+        if emit and changed:
+            self.changed.emit(value)
+
+    def _sync_buttons(self) -> None:
+        for opt, btn in self._buttons.items():
+            btn.setProperty("active", "true" if opt == self._value else "false")
+            repolish(btn)
+
+
+class ThemedComboBox(QComboBox):
+    """QComboBox vẽ mũi tên SVG chevron-down sắc nét ở mọi DPI và tùy chọn icon đầu dòng."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        leading_icon: Optional[str] = None,
+    ):
+        super().__init__(parent)
+        self._leading_icon = leading_icon
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_leading_icon(self, icon_name: Optional[str]) -> None:
+        self._leading_icon = icon_name
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        t = T.get_tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        col = str(t["muted"])
+        arrow_rect = QRectF(self.width() - 24, (self.height() - 14) / 2, 14, 14)
+        T.svg_icon("chevron-down", col).paint(p, arrow_rect.toRect())
+        if self._leading_icon:
+            lead_rect = QRectF(12, (self.height() - 15) / 2, 15, 15)
+            T.svg_icon(self._leading_icon, col).paint(p, lead_rect.toRect())
+
+
+class QuestionButton(QPushButton):
+    """Ô số câu hỏi 44x44 bo 12px dùng property động `state` và `current`."""
+
+    def __init__(self, number: int, parent: Optional[QWidget] = None):
+        super().__init__(str(number), parent)
+        self.setObjectName("QuestionButton")
+        self.setFixedSize(44, 44)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._state = "unanswered"
+        self._current = False
+        self.setProperty("state", "unanswered")
+        self.setProperty("current", "false")
+
+    def set_state(self, state: str, current: bool = False) -> None:
+        """state: 'unanswered' | 'answered' | 'correct' | 'wrong'"""
+        if state == self._state and current == self._current:
             return
-        target = max(min_wrap, int(pixel_width / scaling) - horizontal_margin)
-        if target != last_wrap[0] and (force or abs(target - last_wrap[0]) >= 4):
-            last_wrap[0] = target
-            label.configure(wraplength=target)
-
-    def _flush_configure() -> None:
-        pending_after[0] = None
-        _apply_width(pending_width[0])
-
-    def _on_configure(event) -> None:
-        pending_width[0] = event.width
-        if pending_after[0] is None:
-            try:
-                pending_after[0] = container.after_idle(_flush_configure)
-            except Exception:
-                pending_after[0] = None
-
-    def _refresh() -> bool:
-        try:
-            if not container.winfo_exists() or not label.winfo_exists():
-                return False
-            _apply_width(container.winfo_width(), force=True)
-            return True
-        except Exception:
-            return False
-
-    # Ước lượng wraplength ban đầu từ ancestor đã có kích thước để tránh nhảy khung hình đầu
-    try:
-        top = container.winfo_toplevel()
-        anc = container
-        for _ in range(4):
-            if anc is None or anc is top:
-                break
-            w = anc.winfo_width()
-            if w > 120:
-                _apply_width(w)
-                break
-            anc = getattr(anc, "master", None)
-    except Exception:
-        pass
-
-    _AUTO_WRAP_REFRESHERS.append(_refresh)
-    container.bind("<Configure>", _on_configure, add="+")
-    container.after_idle(
-        lambda: _apply_width(container.winfo_width() if container.winfo_exists() else 0)
-    )
+        self._state = state
+        self._current = current
+        self.setProperty("state", state)
+        self.setProperty("current", "true" if current else "false")
+        repolish(self)
 
 
-class ChoiceButton(ctk.CTkFrame):
+class OptionCard(QFrame):
     """
-    Nút phương án trắc nghiệm hỗ trợ tự động xuống dòng khi đáp án dài.
-    Có 4 trạng thái: default / selected / correct / wrong.
+    Thẻ phương án đáp án A–D tự xuống dòng.
+    Trạng thái động: 'default' | 'selected' | 'correct' | 'wrong'.
     """
 
-    def __init__(self, master, letter: str, text: str, command: Callable, **kwargs):
-        kwargs.pop("height", None)
-        kwargs.pop("width", None)
+    clicked = Signal()
+
+    def __init__(
+        self,
+        letter: str,
+        text: str,
+        parent: Optional[QWidget] = None,
+    ):
+        super().__init__(parent)
+        self.setObjectName("OptionCard")
         self.letter = letter
-        self._command = command
         self._state = "default"
         self._enabled = True
         self._hovered = False
 
-        self._fg_default = T.BTN_CHOICE_DEFAULT
-        self._hover_color = T.BTN_CHOICE_HOVER
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("state", "default")
+        self.setProperty("hovered", "false")
+        self.setProperty("focused", "false")
 
-        super().__init__(
-            master,
-            fg_color=T.BTN_CHOICE_DEFAULT,
-            border_color=T.BTN_CHOICE_DEFAULT_BORDER,
-            border_width=1,
-            corner_radius=T.BTN_CORNER,
-            cursor="hand2",
-            **kwargs,
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(14)
+
+        self._letter_lbl = QLabel(letter, self)
+        self._letter_lbl.setObjectName("OptionLetter")
+        self._letter_lbl.setFixedSize(34, 34)
+        self._letter_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._letter_lbl.setProperty("state", "default")
+        layout.addWidget(self._letter_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+        self._text_lbl = QLabel(text, self)
+        self._text_lbl.setObjectName("OptionText")
+        self._text_lbl.setWordWrap(True)
+        self._text_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._text_lbl.setProperty("state", "default")
+        layout.addWidget(self._text_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._status_icon = QLabel(self)
+        self._status_icon.setFixedSize(20, 20)
+        self._status_icon.hide()
+        layout.addWidget(self._status_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def option_state(self) -> str:
+        return self._state
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if self._enabled else Qt.CursorShape.ArrowCursor
         )
+        if not self._enabled and self._hovered:
+            self._hovered = False
+            self.setProperty("hovered", "false")
+            repolish(self)
 
-        self.columnconfigure(1, weight=1)
-        self.rowconfigure(0, minsize=T.CHOICE_BTN_HEIGHT)
+    def set_state(self, state: str) -> None:
+        """state: 'default' | 'selected' | 'correct' | 'wrong'"""
+        if state not in ("default", "selected", "correct", "wrong"):
+            state = "default"
+        self._state = state
+        self.setProperty("state", state)
+        self._letter_lbl.setProperty("state", state)
+        self._text_lbl.setProperty("state", state)
+        self._sync_status_icon()
+        repolish(self)
+        repolish(self._letter_lbl)
+        repolish(self._text_lbl)
 
-        self._letter_lbl = ctk.CTkLabel(
-            self,
-            text=f"{letter}.",
-            font=T.FONT_BODY_BOLD,
-            text_color=T.TEXT_PRIMARY,
-            anchor="nw",
-            width=26,
-        )
-        self._letter_lbl.grid(row=0, column=0, padx=(16, 8), pady=12, sticky="w")
+    def _sync_status_icon(self) -> None:
+        t = T.get_tokens()
+        if self._state == "correct":
+            self._status_icon.setPixmap(T.svg_pixmap("check", str(t["ok"]), size=20))
+            self._status_icon.show()
+        elif self._state == "wrong":
+            self._status_icon.setPixmap(T.svg_pixmap("x", str(t["bad"]), size=20))
+            self._status_icon.show()
+        else:
+            self._status_icon.hide()
 
-        self._text_lbl = ctk.CTkLabel(
-            self,
-            text=text,
-            font=T.FONT_CHOICE,
-            text_color=T.TEXT_PRIMARY,
-            justify="left",
-            anchor="w",
-            wraplength=300,
-        )
-        self._text_lbl.grid(row=0, column=1, padx=(0, 16), pady=12, sticky="ew")
+    def refresh_theme(self) -> None:
+        self._sync_status_icon()
+        repolish(self)
+        repolish(self._letter_lbl)
+        repolish(self._text_lbl)
 
-        bind_auto_wrap(self, self._text_lbl, horizontal_margin=80)
-
-        for widget in (self, self._letter_lbl, self._text_lbl):
-            widget.bind("<Button-1>", self._on_click, add="+")
-            widget.bind("<Enter>", self._on_enter, add="+")
-            widget.bind("<Leave>", self._on_leave, add="+")
-
-    def _on_click(self, _event=None):
-        if self._enabled and self._command is not None:
-            self._command()
-
-    def _on_enter(self, _event=None):
-        if self._enabled and self._state == "default" and not self._hovered:
+    def enterEvent(self, event) -> None:
+        if self._enabled and not self._hovered:
             self._hovered = True
-            super().configure(fg_color=self._hover_color)
+            self.setProperty("hovered", "true")
+            repolish(self)
+        super().enterEvent(event)
 
-    def _on_leave(self, event=None):
-        if not self._hovered and self._state != "default":
-            return
-        if event is not None:
-            try:
-                rx = self.winfo_rootx()
-                ry = self.winfo_rooty()
-                rw = self.winfo_width()
-                rh = self.winfo_height()
-                if rx <= event.x_root < rx + rw and ry <= event.y_root < ry + rh:
-                    return
-            except Exception:
-                pass
+    def leaveEvent(self, event) -> None:
         if self._hovered:
             self._hovered = False
-            if self._state == "default":
-                super().configure(fg_color=self._fg_default)
+            self.setProperty("hovered", "false")
+            repolish(self)
+        super().leaveEvent(event)
 
-    def configure(self, require_redraw: bool = False, **kwargs):
-        state = kwargs.pop("state", None)
-        if state is not None:
-            self._enabled = state != "disabled"
-            kwargs.setdefault("cursor", "hand2" if self._enabled else "")
-        if kwargs:
-            super().configure(require_redraw=require_redraw, **kwargs)
+    def focusInEvent(self, event) -> None:
+        self.setProperty("focused", "true")
+        repolish(self)
+        super().focusInEvent(event)
 
-    def set_state(self, state: str):
-        """state: 'default' | 'selected' | 'correct' | 'wrong'"""
-        if state == self._state:
+    def focusOutEvent(self, event) -> None:
+        self.setProperty("focused", "false")
+        repolish(self)
+        super().focusOutEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if (
+            self._enabled
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._enabled and event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.clicked.emit()
+            event.accept()
             return
-        self._state = state
-        self._hovered = False
-        styles = {
-            "default": {
-                "fg_color": T.BTN_CHOICE_DEFAULT,
-                "border_color": T.BTN_CHOICE_DEFAULT_BORDER,
-                "text_color": T.TEXT_PRIMARY,
-                "hover_color": T.BTN_CHOICE_HOVER,
-            },
-            "selected": {
-                "fg_color": T.BTN_CHOICE_SELECTED,
-                "border_color": T.BORDER_ACCENT,
-                "text_color": T.TEXT_PRIMARY,
-                "hover_color": T.BTN_CHOICE_SELECTED,
-            },
-            "correct": {
-                "fg_color": T.BTN_CHOICE_CORRECT,
-                "border_color": T.BTN_CHOICE_CORRECT_BORDER,
-                "text_color": T.TEXT_SUCCESS,
-                "hover_color": T.BTN_CHOICE_CORRECT,
-            },
-            "wrong": {
-                "fg_color": T.BTN_CHOICE_WRONG,
-                "border_color": T.BTN_CHOICE_WRONG_BORDER,
-                "text_color": T.TEXT_ERROR,
-                "hover_color": T.BTN_CHOICE_WRONG,
-            },
-        }
-        s = styles.get(state, styles["default"])
-        self._fg_default = s["fg_color"]
-        self._hover_color = s["hover_color"]
-        super().configure(fg_color=s["fg_color"], border_color=s["border_color"])
-        self._letter_lbl.configure(text_color=s["text_color"])
-        self._text_lbl.configure(text_color=s["text_color"])
+        super().keyPressEvent(event)
 
 
-class AppOptionMenu(ctk.CTkOptionMenu):
-    """Menu chọn tùy chọn gọn gàng, bỏ hoàn toàn icon mũi tên dropdown mặc định."""
+class _LegendDot(QWidget):
+    def __init__(self, color_key: str, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._color_key = color_key
+        self.setFixedSize(8, 8)
 
-    def __init__(self, master, border_color=None, **kwargs):
-        self._border_color = self._check_color_type(border_color or T.BORDER_DEFAULT)
-        super().__init__(master, **kwargs)
-
-    def _create_grid(self):
-        self._canvas.grid(row=0, column=0, sticky="nsew")
-        pad = self._apply_widget_scaling(10)
-        self._text_label.grid(row=0, column=0, sticky="ew", padx=(pad, pad))
-
-    def _draw(self, no_color_updates: bool = False):
-        ctk.CTkBaseClass._draw(self, no_color_updates)
-
-        requires_recoloring = self._draw_engine.draw_rounded_rect_with_border(
-            self._apply_widget_scaling(self._current_width),
-            self._apply_widget_scaling(self._current_height),
-            self._apply_widget_scaling(self._corner_radius),
-            self._apply_widget_scaling(1),
-        )
-
-        if no_color_updates is False or requires_recoloring:
-            self._canvas.configure(bg=self._apply_appearance_mode(self._bg_color))
-            border_c = self._apply_appearance_mode(self._border_color)
-            fg_c = self._apply_appearance_mode(self._fg_color)
-
-            self._canvas.itemconfig("border_parts", outline=border_c, fill=border_c)
-            self._canvas.itemconfig("inner_parts", outline=fg_c, fill=fg_c)
-
-            if self._state == tkinter.DISABLED:
-                self._text_label.configure(fg=self._apply_appearance_mode(self._text_color_disabled))
-            else:
-                self._text_label.configure(fg=self._apply_appearance_mode(self._text_color))
-
-            self._text_label.configure(bg=fg_c)
-
-    def configure(self, require_redraw: bool = False, **kwargs):
-        if "border_color" in kwargs:
-            self._border_color = self._check_color_type(kwargs.pop("border_color"))
-            require_redraw = True
-        super().configure(require_redraw=require_redraw, **kwargs)
-
-    def _on_enter(self, event=0):
-        if self._hover is True and self._state == tkinter.NORMAL and len(self._values) > 0:
-            hover_c = self._apply_appearance_mode(self._button_hover_color)
-            self._canvas.itemconfig("inner_parts", outline=hover_c, fill=hover_c)
-            self._text_label.configure(bg=hover_c)
-
-    def _on_leave(self, event=0):
-        fg_c = self._apply_appearance_mode(self._fg_color)
-        self._canvas.itemconfig("inner_parts", outline=fg_c, fill=fg_c)
-        self._text_label.configure(bg=fg_c)
+    def paintEvent(self, _event) -> None:
+        t = T.get_tokens()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(str(t[self._color_key])))
+        p.drawEllipse(0, 0, 8, 8)
 
 
-class QuestionMiniMap(ctk.CTkFrame):
-    """Mini-map hiển thị thứ tự câu hỏi và trạng thái đã làm ở góc trên bên phải."""
-
-    STATE_COLORS = {
-        "unanswered": {
-            "fg_color": T.BG_CARD,
-            "hover_color": T.BG_HOVER,
-            "text_color": T.TEXT_SECONDARY,
-            "border_color": T.BORDER_DEFAULT,
-        },
-        "answered": {
-            "fg_color": T.BTN_CHOICE_SELECTED,
-            "hover_color": T.BTN_CHOICE_HOVER,
-            "text_color": T.TEXT_PRIMARY,
-            "border_color": T.TEXT_INFO,
-        },
-        "correct": {
-            "fg_color": T.BTN_CHOICE_CORRECT,
-            "hover_color": T.BTN_CHOICE_CORRECT,
-            "text_color": T.TEXT_SUCCESS,
-            "border_color": T.BTN_CHOICE_CORRECT_BORDER,
-        },
-        "wrong": {
-            "fg_color": T.BTN_CHOICE_WRONG,
-            "hover_color": T.BTN_CHOICE_WRONG,
-            "text_color": T.TEXT_ERROR,
-            "border_color": T.BTN_CHOICE_WRONG_BORDER,
-        },
-    }
+class QuestionMiniMap(Card):
+    """Bảng số câu 5 cột (QuestionButton 44px, bo 12px) với chú giải màu và nút thu gọn/mở rộng."""
 
     def __init__(
         self,
-        master,
         total: int,
         on_select: Optional[Callable[[int], None]] = None,
         columns: int = 5,
         show_correctness: bool = False,
-        **kwargs,
+        parent: Optional[QWidget] = None,
     ):
-        super().__init__(
-            master,
-            fg_color=T.BG_SECONDARY,
-            corner_radius=T.CORNER_RADIUS,
-            border_width=1,
-            border_color=T.BORDER_DEFAULT,
-            **kwargs,
-        )
+        super().__init__(parent=parent, variant="default", shadow=True)
+        self.setObjectName("QuestionMiniMap")
         self._total = max(0, int(total))
         self._on_select = on_select
         self._columns = max(1, int(columns))
         self._show_correctness = show_correctness
         self._collapsed = False
-        self._buttons: List[ctk.CTkButton] = []
+        self._buttons: List[QuestionButton] = []
 
-        self.columnconfigure(0, weight=1)
+        self.setFixedWidth(312)
 
-        # Header
-        header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 6))
-        header.columnconfigure(0, weight=1)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
 
-        self._title_lbl = ctk.CTkLabel(
-            header,
-            text="Câu hỏi",
-            font=T.FONT_SMALL_BOLD,
-            text_color=T.TEXT_PRIMARY,
-            anchor="w",
-        )
-        self._title_lbl.grid(row=0, column=0, sticky="w")
+        header = QHBoxLayout()
+        header.setSpacing(8)
+        self._title_lbl = QLabel("Câu hỏi", self)
+        self._title_lbl.setObjectName("MiniMapTitle")
+        header.addWidget(self._title_lbl)
+        header.addStretch(1)
 
-        self._count_lbl = ctk.CTkLabel(
-            header,
-            text=f"0/{self._total}",
-            font=T.FONT_CAPTION_BOLD,
-            text_color=T.TEXT_SECONDARY,
-        )
-        self._count_lbl.grid(row=0, column=1, padx=(8, 6))
+        self._count_lbl = QLabel(f"0/{self._total}", self)
+        self._count_lbl.setObjectName("MiniMapMeta")
+        header.addWidget(self._count_lbl)
 
-        self._toggle_btn = ctk.CTkButton(
-            header,
-            text="▴",
-            command=self._toggle_collapse,
-            width=24,
-            height=22,
-            corner_radius=6,
-            font=T.FONT_CAPTION_BOLD,
-            fg_color=T.BG_CARD,
-            hover_color=T.BG_HOVER,
-            text_color=T.TEXT_SECONDARY,
-        )
-        self._toggle_btn.grid(row=0, column=2)
+        self._toggle_btn = QPushButton(self)
+        self._toggle_btn.setObjectName("IconMiniBtn")
+        self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle_btn.setToolTip("Thu gọn bảng câu hỏi")
+        self._toggle_btn.clicked.connect(self._toggle_collapse)
+        header.addWidget(self._toggle_btn)
+        root.addLayout(header)
 
-        # Grid container
-        self._body_wrap = ctk.CTkFrame(self, fg_color="transparent")
-        self._body_wrap.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
-        self._body_wrap.columnconfigure(0, weight=1)
+        self._body_wrap = QWidget(self)
+        body_lay = QVBoxLayout(self._body_wrap)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(14)
 
         rows = (self._total + self._columns - 1) // self._columns if self._total else 1
-        if rows > 6:
-            grid_host = ctk.CTkScrollableFrame(
-                self._body_wrap,
-                fg_color="transparent",
-                width=self._columns * 38 + 6,
-                height=210,
-                scrollbar_button_color=T.BG_CARD,
-                scrollbar_button_hover_color=T.BTN_PRIMARY,
-            )
-        else:
-            grid_host = ctk.CTkFrame(self._body_wrap, fg_color="transparent")
-        grid_host.grid(row=0, column=0, sticky="nsew")
+        needs_scroll = rows > 6
+
+        grid_container = QWidget(self._body_wrap)
+        grid_container.setObjectName("ScrollContent")
+        grid = QGridLayout(grid_container)
+        grid.setContentsMargins(0, 2, 10 if needs_scroll else 0, 2)
+        grid.setHorizontalSpacing(7)
+        grid.setVerticalSpacing(7)
 
         for i in range(self._total):
             r, c = divmod(i, self._columns)
-            cmd = (lambda idx=i: self._on_select(idx)) if self._on_select is not None else None
-            btn = ctk.CTkButton(
-                grid_host,
-                text=str(i + 1),
-                command=cmd,
-                width=34,
-                height=28,
-                corner_radius=6,
-                font=T.FONT_CAPTION_BOLD,
-                fg_color=T.BG_CARD,
-                hover_color=T.BG_HOVER if self._on_select is not None else T.BG_CARD,
-                text_color=T.TEXT_SECONDARY,
-                border_width=1,
-                border_color=T.BORDER_DEFAULT,
-            )
-            btn.grid(row=r, column=c, padx=2, pady=2)
+            btn = QuestionButton(i + 1, grid_container)
+            if self._on_select is not None:
+                btn.clicked.connect(lambda _=False, idx=i: self._on_select(idx))
+            else:
+                btn.setCursor(Qt.CursorShape.ArrowCursor)
+            grid.addWidget(btn, r, c)
             self._buttons.append(btn)
 
-        # Chú thích màu sắc nhỏ gọn
-        legend = ctk.CTkFrame(self._body_wrap, fg_color="transparent")
-        legend.grid(row=1, column=0, sticky="ew", pady=(6, 0), padx=2)
+        if needs_scroll:
+            scroll = QScrollArea(self._body_wrap)
+            scroll.setObjectName("MiniMapScroll")
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scroll.setWidget(grid_container)
+            scroll.setFixedHeight(310)
+            body_lay.addWidget(scroll)
+        else:
+            body_lay.addWidget(grid_container)
+
+        legend = QHBoxLayout()
+        legend.setContentsMargins(2, 0, 2, 0)
+        legend.setSpacing(12)
         if self._show_correctness:
-            items = [
-                ("■", T.BTN_PRIMARY, "Đang làm"),
-                ("■", T.BTN_CHOICE_CORRECT_BORDER, "Đúng"),
-                ("■", T.BTN_CHOICE_WRONG_BORDER, "Sai"),
-            ]
+            items = [("primary", "Đang làm"), ("ok", "Đúng"), ("bad", "Sai")]
         else:
-            items = [
-                ("■", T.BTN_PRIMARY, "Đang làm"),
-                ("■", T.TEXT_INFO, "Đã làm"),
-                ("■", T.TEXT_SECONDARY, "Chưa làm"),
-            ]
-        for idx, (sym, col, lbl) in enumerate(items):
-            cell = ctk.CTkFrame(legend, fg_color="transparent")
-            cell.grid(row=0, column=idx, padx=(0, 8))
-            ctk.CTkLabel(cell, text=sym, font=T.FONT_TINY_BOLD, text_color=col).pack(side="left")
-            ctk.CTkLabel(cell, text=f" {lbl}", font=T.FONT_TINY, text_color=T.TEXT_SECONDARY).pack(side="left")
+            items = [("primary", "Đang làm"), ("ok", "Đã làm"), ("muted", "Chưa làm")]
+        for color_key, label_text in items:
+            item_w = QWidget(self._body_wrap)
+            item_l = QHBoxLayout(item_w)
+            item_l.setContentsMargins(0, 0, 0, 0)
+            item_l.setSpacing(5)
+            item_l.addWidget(_LegendDot(color_key, item_w))
+            lbl = QLabel(label_text, item_w)
+            lbl.setObjectName("MiniMapMeta")
+            item_l.addWidget(lbl)
+            legend.addWidget(item_w)
+        legend.addStretch(1)
+        body_lay.addLayout(legend)
 
-    def _toggle_collapse(self):
+        root.addWidget(self._body_wrap)
+        self.refresh_theme()
+
+    def _toggle_collapse(self) -> None:
         self._collapsed = not self._collapsed
-        if self._collapsed:
-            self._body_wrap.grid_remove()
-            self._toggle_btn.configure(text="▾")
-        else:
-            self._body_wrap.grid()
-            self._toggle_btn.configure(text="▴")
+        self._body_wrap.setVisible(not self._collapsed)
+        self._toggle_btn.setToolTip(
+            "Mở rộng bảng câu hỏi" if self._collapsed else "Thu gọn bảng câu hỏi"
+        )
+        self._sync_toggle_icon()
 
-    def update_states(self, current_index: int, states: List[str], answered_count: Optional[int] = None):
-        """Cập nhật màu sắc các ô câu hỏi theo trạng thái hiện tại."""
-        done = answered_count if answered_count is not None else sum(1 for s in states if s != "unanswered")
-        self._count_lbl.configure(text=f"{done}/{self._total}")
+    def _sync_toggle_icon(self) -> None:
+        t = T.get_tokens()
+        icon_name = "chevron-down" if self._collapsed else "chevron-up"
+        self._toggle_btn.setIcon(T.svg_icon(icon_name, str(t["muted"])))
+        self._toggle_btn.setIconSize(QSize(15, 15))
 
+    def refresh_theme(self) -> None:
+        super().refresh_theme()
+        self._sync_toggle_icon()
+        for btn in self._buttons:
+            repolish(btn)
+
+    def update_states(
+        self,
+        current_index: int,
+        states: List[str],
+        answered_count: Optional[int] = None,
+    ) -> None:
+        done = (
+            answered_count
+            if answered_count is not None
+            else sum(1 for s in states if s != "unanswered")
+        )
+        self._count_lbl.setText(f"{done}/{self._total}")
         for i, btn in enumerate(self._buttons):
             state = states[i] if i < len(states) else "unanswered"
-            style = self.STATE_COLORS.get(state, self.STATE_COLORS["unanswered"])
-            is_current = (i == current_index)
+            btn.set_state(state, current=(i == current_index))
 
-            if is_current:
-                if state == "unanswered":
-                    btn.configure(
-                        fg_color=T.BTN_PRIMARY,
-                        hover_color=T.BTN_PRIMARY_HOVER if self._on_select is not None else T.BTN_PRIMARY,
-                        text_color=T.BTN_PRIMARY_TEXT,
-                        border_width=2,
-                        border_color=T.BTN_PRIMARY,
-                    )
-                else:
-                    btn.configure(
-                        fg_color=style["fg_color"],
-                        hover_color=style["hover_color"] if self._on_select is not None else style["fg_color"],
-                        text_color=style["text_color"],
-                        border_width=2,
-                        border_color=T.BTN_PRIMARY,
-                    )
-            else:
-                btn.configure(
-                    fg_color=style["fg_color"],
-                    hover_color=style["hover_color"] if self._on_select is not None else style["fg_color"],
-                    text_color=style["text_color"],
-                    border_width=1,
-                    border_color=style["border_color"],
-                )
+
+class ExplanationBox(Card):
+    """Khung giải thích đáp án dùng font JetBrains Mono."""
+
+    def __init__(self, text: str, parent: Optional[QWidget] = None):
+        super().__init__(parent=parent, variant="mono", shadow=False)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        self._lbl = QLabel(text, self)
+        self._lbl.setObjectName("ExplanationText")
+        self._lbl.setWordWrap(True)
+        self._lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self._lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        lay.addWidget(self._lbl)
+
+
+class Divider(QFrame):
+    """Đường kẻ ngang phân cách 1px theo theme."""
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.HLine)
+        self.setFixedHeight(1)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        t = T.get_tokens()
+        self.setStyleSheet(f"background-color: {t['line']}; border: none;")
