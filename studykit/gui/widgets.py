@@ -455,3 +455,201 @@ class AppOptionMenu(ctk.CTkOptionMenu):
         fg_c = self._apply_appearance_mode(self._fg_color)
         self._canvas.itemconfig("inner_parts", outline=fg_c, fill=fg_c)
         self._text_label.configure(bg=fg_c)
+
+
+class QuestionMiniMap(ctk.CTkFrame):
+    """Mini-map hiển thị thứ tự câu hỏi và trạng thái đã làm ở góc trên bên phải."""
+
+    STATE_COLORS = {
+        "unanswered": {
+            "fg_color": T.BG_CARD,
+            "hover_color": T.BG_HOVER,
+            "text_color": T.TEXT_SECONDARY,
+            "border_color": T.BORDER_DEFAULT,
+        },
+        "answered": {
+            "fg_color": T.BTN_CHOICE_SELECTED,
+            "hover_color": T.BTN_CHOICE_HOVER,
+            "text_color": T.TEXT_PRIMARY,
+            "border_color": T.TEXT_INFO,
+        },
+        "correct": {
+            "fg_color": T.BTN_CHOICE_CORRECT,
+            "hover_color": T.BTN_CHOICE_CORRECT,
+            "text_color": T.TEXT_SUCCESS,
+            "border_color": T.BTN_CHOICE_CORRECT_BORDER,
+        },
+        "wrong": {
+            "fg_color": T.BTN_CHOICE_WRONG,
+            "hover_color": T.BTN_CHOICE_WRONG,
+            "text_color": T.TEXT_ERROR,
+            "border_color": T.BTN_CHOICE_WRONG_BORDER,
+        },
+    }
+
+    def __init__(
+        self,
+        master,
+        total: int,
+        on_select: Optional[Callable[[int], None]] = None,
+        columns: int = 5,
+        show_correctness: bool = False,
+        **kwargs,
+    ):
+        super().__init__(
+            master,
+            fg_color=T.BG_SECONDARY,
+            corner_radius=T.CORNER_RADIUS,
+            border_width=1,
+            border_color=T.BORDER_DEFAULT,
+            **kwargs,
+        )
+        self._total = max(0, int(total))
+        self._on_select = on_select
+        self._columns = max(1, int(columns))
+        self._show_correctness = show_correctness
+        self._collapsed = False
+        self._buttons: List[ctk.CTkButton] = []
+
+        self.columnconfigure(0, weight=1)
+
+        # Header
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 6))
+        header.columnconfigure(0, weight=1)
+
+        self._title_lbl = ctk.CTkLabel(
+            header,
+            text="Câu hỏi",
+            font=T.FONT_SMALL_BOLD,
+            text_color=T.TEXT_PRIMARY,
+            anchor="w",
+        )
+        self._title_lbl.grid(row=0, column=0, sticky="w")
+
+        self._count_lbl = ctk.CTkLabel(
+            header,
+            text=f"0/{self._total}",
+            font=T.FONT_CAPTION_BOLD,
+            text_color=T.TEXT_SECONDARY,
+        )
+        self._count_lbl.grid(row=0, column=1, padx=(8, 6))
+
+        self._toggle_btn = ctk.CTkButton(
+            header,
+            text="▴",
+            command=self._toggle_collapse,
+            width=24,
+            height=22,
+            corner_radius=6,
+            font=T.FONT_CAPTION_BOLD,
+            fg_color=T.BG_CARD,
+            hover_color=T.BG_HOVER,
+            text_color=T.TEXT_SECONDARY,
+        )
+        self._toggle_btn.grid(row=0, column=2)
+
+        # Grid container
+        self._body_wrap = ctk.CTkFrame(self, fg_color="transparent")
+        self._body_wrap.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 8))
+        self._body_wrap.columnconfigure(0, weight=1)
+
+        rows = (self._total + self._columns - 1) // self._columns if self._total else 1
+        if rows > 6:
+            grid_host = ctk.CTkScrollableFrame(
+                self._body_wrap,
+                fg_color="transparent",
+                width=self._columns * 38 + 6,
+                height=210,
+                scrollbar_button_color=T.BG_CARD,
+                scrollbar_button_hover_color=T.BTN_PRIMARY,
+            )
+        else:
+            grid_host = ctk.CTkFrame(self._body_wrap, fg_color="transparent")
+        grid_host.grid(row=0, column=0, sticky="nsew")
+
+        for i in range(self._total):
+            r, c = divmod(i, self._columns)
+            cmd = (lambda idx=i: self._on_select(idx)) if self._on_select is not None else None
+            btn = ctk.CTkButton(
+                grid_host,
+                text=str(i + 1),
+                command=cmd,
+                width=34,
+                height=28,
+                corner_radius=6,
+                font=T.FONT_CAPTION_BOLD,
+                fg_color=T.BG_CARD,
+                hover_color=T.BG_HOVER if self._on_select is not None else T.BG_CARD,
+                text_color=T.TEXT_SECONDARY,
+                border_width=1,
+                border_color=T.BORDER_DEFAULT,
+            )
+            btn.grid(row=r, column=c, padx=2, pady=2)
+            self._buttons.append(btn)
+
+        # Chú thích màu sắc nhỏ gọn
+        legend = ctk.CTkFrame(self._body_wrap, fg_color="transparent")
+        legend.grid(row=1, column=0, sticky="ew", pady=(6, 0), padx=2)
+        if self._show_correctness:
+            items = [
+                ("■", T.BTN_PRIMARY, "Đang làm"),
+                ("■", T.BTN_CHOICE_CORRECT_BORDER, "Đúng"),
+                ("■", T.BTN_CHOICE_WRONG_BORDER, "Sai"),
+            ]
+        else:
+            items = [
+                ("■", T.BTN_PRIMARY, "Đang làm"),
+                ("■", T.TEXT_INFO, "Đã làm"),
+                ("■", T.TEXT_SECONDARY, "Chưa làm"),
+            ]
+        for idx, (sym, col, lbl) in enumerate(items):
+            cell = ctk.CTkFrame(legend, fg_color="transparent")
+            cell.grid(row=0, column=idx, padx=(0, 8))
+            ctk.CTkLabel(cell, text=sym, font=T.FONT_TINY_BOLD, text_color=col).pack(side="left")
+            ctk.CTkLabel(cell, text=f" {lbl}", font=T.FONT_TINY, text_color=T.TEXT_SECONDARY).pack(side="left")
+
+    def _toggle_collapse(self):
+        self._collapsed = not self._collapsed
+        if self._collapsed:
+            self._body_wrap.grid_remove()
+            self._toggle_btn.configure(text="▾")
+        else:
+            self._body_wrap.grid()
+            self._toggle_btn.configure(text="▴")
+
+    def update_states(self, current_index: int, states: List[str], answered_count: Optional[int] = None):
+        """Cập nhật màu sắc các ô câu hỏi theo trạng thái hiện tại."""
+        done = answered_count if answered_count is not None else sum(1 for s in states if s != "unanswered")
+        self._count_lbl.configure(text=f"{done}/{self._total}")
+
+        for i, btn in enumerate(self._buttons):
+            state = states[i] if i < len(states) else "unanswered"
+            style = self.STATE_COLORS.get(state, self.STATE_COLORS["unanswered"])
+            is_current = (i == current_index)
+
+            if is_current:
+                if state == "unanswered":
+                    btn.configure(
+                        fg_color=T.BTN_PRIMARY,
+                        hover_color=T.BTN_PRIMARY_HOVER if self._on_select is not None else T.BTN_PRIMARY,
+                        text_color=T.BTN_PRIMARY_TEXT,
+                        border_width=2,
+                        border_color=T.BTN_PRIMARY,
+                    )
+                else:
+                    btn.configure(
+                        fg_color=style["fg_color"],
+                        hover_color=style["hover_color"] if self._on_select is not None else style["fg_color"],
+                        text_color=style["text_color"],
+                        border_width=2,
+                        border_color=T.BTN_PRIMARY,
+                    )
+            else:
+                btn.configure(
+                    fg_color=style["fg_color"],
+                    hover_color=style["hover_color"] if self._on_select is not None else style["fg_color"],
+                    text_color=style["text_color"],
+                    border_width=1,
+                    border_color=style["border_color"],
+                )

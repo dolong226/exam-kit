@@ -242,6 +242,45 @@ class TestExamGuiBehavior(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_question_minimap_tracks_progress_and_jumps_in_exam_mode(self):
+        root = ctk.CTk()
+        root.withdraw()
+        try:
+            tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
+
+            # Exam mode: mini-map shows 1..3, tracks answered, and allows jumping
+            exam_session = QuizSession(
+                tb,
+                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True),
+            )
+            exam_quiz = QuizView(root, exam_session, on_finish=lambda _s: None, on_back=lambda: None)
+            self.assertIsNotNone(exam_quiz._minimap)
+            self.assertEqual(len(exam_quiz._minimap._buttons), 3)
+            self.assertEqual(exam_quiz._minimap._count_lbl.cget("text"), "0/3")
+            self.assertEqual(exam_quiz._minimap.grid_info()["column"], 1)
+
+            exam_quiz._on_mc_answer(1)
+            self.assertEqual(exam_quiz._minimap._count_lbl.cget("text"), "1/3")
+
+            # Click câu 3 (index 2) trên mini-map
+            exam_quiz._minimap._buttons[2].invoke()
+            self.assertEqual(exam_quiz._exam_index, 2)
+            self.assertIn("Câu 3 / 3", exam_quiz._progress_label.cget("text"))
+            exam_quiz.destroy()
+
+            # Practice mode: mini-map tracks answered count and correctness
+            practice_session = QuizSession(
+                tb,
+                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
+            )
+            practice_quiz = QuizView(root, practice_session, on_finish=lambda _s: None, on_back=lambda: None)
+            self.assertEqual(practice_quiz._minimap._count_lbl.cget("text"), "0/3")
+            practice_quiz._on_mc_answer(1)
+            self.assertEqual(practice_quiz._minimap._count_lbl.cget("text"), "1/3")
+            practice_quiz.destroy()
+        finally:
+            root.destroy()
+
 
 class TestMultiTestBankAndTemplates(unittest.TestCase):
     def test_parse_multiple_testbanks_combines_with_unique_ids(self):

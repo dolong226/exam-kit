@@ -18,7 +18,7 @@ from . import theme as T
 from .widgets import (
     AppButton, Card, SectionLabel, BodyLabel,
     ProgressBar, ScoreChip, ExplanationBox, ChoiceButton, Divider,
-    bind_auto_wrap, format_duration,
+    QuestionMiniMap, bind_auto_wrap, format_duration,
 )
 
 CHOICE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"]
@@ -64,10 +64,12 @@ class QuizView(ctk.CTkFrame):
         self._essay_answer_frame: Optional[ctk.CTkFrame] = None
 
         self.columnconfigure(0, weight=1)
+        self.columnconfigure(1, weight=0)
         self.rowconfigure(1, weight=1)
 
         self._build_topbar()
         self._build_body()
+        self._build_minimap()
         self._build_bottombar()
         self._load_current_question()
 
@@ -80,7 +82,7 @@ class QuizView(ctk.CTkFrame):
 
     def _build_topbar(self):
         bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=56)
-        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew")
         bar.columnconfigure(1, weight=1)
 
         AppButton(
@@ -210,9 +212,23 @@ class QuizView(ctk.CTkFrame):
         self._body.grid(row=1, column=0, sticky="nsew")
         self._body.columnconfigure(0, weight=1)
 
+    def _build_minimap(self):
+        has_mc = any(q.type == QuizMode.MULTIPLE_CHOICE for q in self._session.questions)
+        self._minimap = QuestionMiniMap(
+            self,
+            total=self._total,
+            on_select=self._jump_to_exam_question if self._exam_mode else None,
+            columns=5,
+            show_correctness=(not self._exam_mode and has_mc),
+        )
+        self._minimap.grid(
+            row=1, column=1, sticky="ne",
+            padx=(0, T.PADDING_OUTER), pady=(T.PADDING_OUTER, T.PADDING_OUTER),
+        )
+
     def _build_bottombar(self):
         bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=64)
-        bar.grid(row=2, column=0, sticky="ew")
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         bar.columnconfigure(0, weight=1)
 
         self._progress_bar = ProgressBar(bar)
@@ -285,6 +301,46 @@ class QuizView(ctk.CTkFrame):
         answered = self._exam_answered_count()
         self._score_chip.configure(text=f"  Đã làm: {answered}/{self._total}  ")
         self._progress_bar.set(answered / self._total if self._total else 0)
+        self._update_minimap()
+
+    def _update_minimap(self):
+        if not hasattr(self, "_minimap") or self._minimap is None:
+            return
+        if self._exam_mode:
+            states: List[str] = []
+            for i in range(self._total):
+                val = self._exam_answers.get(i)
+                is_done = val is not None and (not isinstance(val, str) or val.strip() != "")
+                states.append("answered" if is_done else "unanswered")
+            self._minimap.update_states(
+                current_index=self._exam_index,
+                states=states,
+                answered_count=self._exam_answered_count(),
+            )
+            return
+
+        responses = self._session.responses
+        states = []
+        for i in range(self._total):
+            if i < len(responses):
+                r = responses[i]
+                q_type = self._session.questions[i].type
+                if q_type == QuizMode.MULTIPLE_CHOICE:
+                    states.append("correct" if r.is_correct else "wrong")
+                else:
+                    states.append("answered")
+            else:
+                states.append("unanswered")
+
+        if self._answered or self._answer_revealed:
+            current_idx = max(0, self._session.current_index - 1)
+        else:
+            current_idx = self._session.current_index
+        self._minimap.update_states(
+            current_index=current_idx,
+            states=states,
+            answered_count=len(responses),
+        )
 
     def _load_current_question(self):
         self._clear_body()
@@ -326,6 +382,7 @@ class QuizView(ctk.CTkFrame):
         self._progress_label.configure(text=f"Câu {idx} / {self._total}")
         self._score_chip.update_score(self._correct_so_far, self._session.current_index)
         self._progress_bar.set(self._session.current_index / self._total)
+        self._update_minimap()
 
         if q.type == QuizMode.MULTIPLE_CHOICE:
             self._render_mc_question(q)
@@ -471,6 +528,7 @@ class QuizView(ctk.CTkFrame):
             self._correct_so_far += 1
 
         self._score_chip.update_score(self._correct_so_far, self._session.current_index)
+        self._update_minimap()
 
         # Luôn hiện feedback inline (đáp án đúng/sai + giải thích nếu có)
         self._show_mc_feedback(response, chosen_idx, correct_idx)
@@ -554,6 +612,7 @@ class QuizView(ctk.CTkFrame):
 
         # Submit để engine tịnh tiến index
         self._session.submit_answer("[đã xem đáp án]")
+        self._update_minimap()
 
         # Fix: kiểm tra đúng sau khi submit (current_index đã tăng)
         is_last = self._session.current_index >= self._total
@@ -576,6 +635,15 @@ class QuizView(ctk.CTkFrame):
                 self._exam_answers[self._exam_index] = txt
             else:
                 self._exam_answers.pop(self._exam_index, None)
+
+    def _jump_to_exam_question(self, target_idx: int):
+        if not self._exam_mode:
+            return
+        if not (0 <= target_idx < self._total) or target_idx == self._exam_index:
+            return
+        self._save_current_essay_draft()
+        self._exam_index = target_idx
+        self._load_current_question()
 
     def _prev_question(self):
         if not self._exam_mode:

@@ -17,7 +17,7 @@ from typing import Callable, List, Optional
 from studykit.core.models import Question, GraderConfig, EssayGradeResult, GradeLevel
 from studykit.core.quiz_engine import QuizSession
 from . import theme as T
-from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, ProgressBar
+from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, ProgressBar, QuestionMiniMap
 
 
 _GRADE_META = {
@@ -55,10 +55,12 @@ class EssayView(ctk.CTkFrame):
         self._grading = False  # đang chờ LLM không
 
         self.columnconfigure(0, weight=1)
+        self.columnconfigure(1, weight=0)
         self.rowconfigure(1, weight=1)
 
         self._build_topbar()
         self._build_body()
+        self._build_minimap()
         self._build_bottombar()
         self._load_current_question()
 
@@ -66,7 +68,7 @@ class EssayView(ctk.CTkFrame):
 
     def _build_topbar(self):
         bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=56)
-        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid(row=0, column=0, columnspan=2, sticky="ew")
         bar.columnconfigure(1, weight=1)
 
         AppButton(
@@ -98,9 +100,34 @@ class EssayView(ctk.CTkFrame):
         self._scroll.grid(row=1, column=0, sticky="nsew")
         self._scroll.columnconfigure(0, weight=1)
 
+    def _build_minimap(self):
+        self._minimap = QuestionMiniMap(
+            self,
+            total=self._total,
+            on_select=None,
+            columns=5,
+            show_correctness=False,
+        )
+        self._minimap.grid(
+            row=1, column=1, sticky="ne",
+            padx=(0, T.PADDING_OUTER), pady=(T.PADDING_OUTER, T.PADDING_OUTER),
+        )
+
+    def _update_minimap(self, answered_current: bool = False):
+        if not hasattr(self, "_minimap") or self._minimap is None:
+            return
+        done = len(self._grades)
+        states = ["answered" if i < done else "unanswered" for i in range(self._total)]
+        current_idx = max(0, self._session.current_index - 1) if answered_current else self._session.current_index
+        self._minimap.update_states(
+            current_index=current_idx,
+            states=states,
+            answered_count=done,
+        )
+
     def _build_bottombar(self):
         bar = ctk.CTkFrame(self, fg_color=T.BG_SECONDARY, corner_radius=0, height=64)
-        bar.grid(row=2, column=0, sticky="ew")
+        bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         bar.columnconfigure(0, weight=1)
 
         self._progress_bar = ProgressBar(bar)
@@ -146,6 +173,7 @@ class EssayView(ctk.CTkFrame):
 
         self._progress_label.configure(text=f"Câu {idx} / {self._total}")
         self._progress_bar.set((idx - 1) / self._total)
+        self._update_minimap(answered_current=False)
 
         outer = ctk.CTkFrame(self._scroll, fg_color="transparent")
         outer.grid(row=0, column=0, sticky="nsew", padx=T.PADDING_OUTER, pady=T.PADDING_OUTER)
@@ -220,6 +248,7 @@ class EssayView(ctk.CTkFrame):
 
         # Submit engine (không cần chấm, chỉ để tịnh tiến index)
         self._session.submit_answer(grade_result.user_answer)
+        self._update_minimap(answered_current=True)
 
         self._submit_btn.configure(state="disabled", text="✓  Đã nộp")
         self._render_grade_result(grade_result)
