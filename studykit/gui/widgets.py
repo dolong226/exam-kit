@@ -3,9 +3,20 @@ Các widget tái sử dụng cho toàn bộ GUI.
 Tất cả đều kế thừa CustomTkinter và áp dụng theme thống nhất.
 """
 
+import tkinter
 import customtkinter as ctk
 from typing import Callable, List, Optional
 from . import theme as T
+
+
+def format_duration(seconds: int) -> str:
+    """Định dạng số giây thành MM:SS (hoặc HH:MM:SS nếu >= 1 giờ)."""
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
 
 
 class AppButton(ctk.CTkButton):
@@ -197,6 +208,8 @@ def bind_auto_wrap(
 ) -> None:
     """Tự động cập nhật wraplength của label theo chiều rộng hiện tại của container."""
     last_wrap = [0]
+    pending_after: List[Optional[str]] = [None]
+    pending_width = [0]
 
     def _apply_width(pixel_width: int, force: bool = False) -> None:
         if pixel_width <= 120:
@@ -208,9 +221,21 @@ def bind_auto_wrap(
         except Exception:
             return
         target = max(min_wrap, int(pixel_width / scaling) - horizontal_margin)
-        if force or abs(target - last_wrap[0]) >= 4:
+        if target != last_wrap[0] and (force or abs(target - last_wrap[0]) >= 4):
             last_wrap[0] = target
             label.configure(wraplength=target)
+
+    def _flush_configure() -> None:
+        pending_after[0] = None
+        _apply_width(pending_width[0])
+
+    def _on_configure(event) -> None:
+        pending_width[0] = event.width
+        if pending_after[0] is None:
+            try:
+                pending_after[0] = container.after_idle(_flush_configure)
+            except Exception:
+                pending_after[0] = None
 
     def _refresh() -> bool:
         try:
@@ -221,8 +246,23 @@ def bind_auto_wrap(
         except Exception:
             return False
 
+    # Ước lượng wraplength ban đầu từ ancestor đã có kích thước để tránh nhảy khung hình đầu
+    try:
+        top = container.winfo_toplevel()
+        anc = container
+        for _ in range(4):
+            if anc is None or anc is top:
+                break
+            w = anc.winfo_width()
+            if w > 120:
+                _apply_width(w)
+                break
+            anc = getattr(anc, "master", None)
+    except Exception:
+        pass
+
     _AUTO_WRAP_REFRESHERS.append(_refresh)
-    container.bind("<Configure>", lambda e: _apply_width(e.width), add="+")
+    container.bind("<Configure>", _on_configure, add="+")
     container.after_idle(
         lambda: _apply_width(container.winfo_width() if container.winfo_exists() else 0)
     )
@@ -241,6 +281,7 @@ class ChoiceButton(ctk.CTkFrame):
         self._command = command
         self._state = "default"
         self._enabled = True
+        self._hovered = False
 
         self._fg_default = T.BTN_CHOICE_DEFAULT
         self._hover_color = T.BTN_CHOICE_HOVER
@@ -291,11 +332,12 @@ class ChoiceButton(ctk.CTkFrame):
             self._command()
 
     def _on_enter(self, _event=None):
-        if self._enabled and self._state == "default":
+        if self._enabled and self._state == "default" and not self._hovered:
+            self._hovered = True
             super().configure(fg_color=self._hover_color)
 
     def _on_leave(self, event=None):
-        if self._state != "default":
+        if not self._hovered and self._state != "default":
             return
         if event is not None:
             try:
@@ -307,7 +349,10 @@ class ChoiceButton(ctk.CTkFrame):
                     return
             except Exception:
                 pass
-        super().configure(fg_color=self._fg_default)
+        if self._hovered:
+            self._hovered = False
+            if self._state == "default":
+                super().configure(fg_color=self._fg_default)
 
     def configure(self, require_redraw: bool = False, **kwargs):
         state = kwargs.pop("state", None)
@@ -319,7 +364,10 @@ class ChoiceButton(ctk.CTkFrame):
 
     def set_state(self, state: str):
         """state: 'default' | 'selected' | 'correct' | 'wrong'"""
+        if state == self._state:
+            return
         self._state = state
+        self._hovered = False
         styles = {
             "default": {
                 "fg_color": T.BTN_CHOICE_DEFAULT,
@@ -352,3 +400,58 @@ class ChoiceButton(ctk.CTkFrame):
         super().configure(fg_color=s["fg_color"], border_color=s["border_color"])
         self._letter_lbl.configure(text_color=s["text_color"])
         self._text_lbl.configure(text_color=s["text_color"])
+
+
+class AppOptionMenu(ctk.CTkOptionMenu):
+    """Menu chọn tùy chọn gọn gàng, bỏ hoàn toàn icon mũi tên dropdown mặc định."""
+
+    def __init__(self, master, border_color=None, **kwargs):
+        self._border_color = self._check_color_type(border_color or T.BORDER_DEFAULT)
+        super().__init__(master, **kwargs)
+
+    def _create_grid(self):
+        self._canvas.grid(row=0, column=0, sticky="nsew")
+        pad = self._apply_widget_scaling(10)
+        self._text_label.grid(row=0, column=0, sticky="ew", padx=(pad, pad))
+
+    def _draw(self, no_color_updates: bool = False):
+        ctk.CTkBaseClass._draw(self, no_color_updates)
+
+        requires_recoloring = self._draw_engine.draw_rounded_rect_with_border(
+            self._apply_widget_scaling(self._current_width),
+            self._apply_widget_scaling(self._current_height),
+            self._apply_widget_scaling(self._corner_radius),
+            self._apply_widget_scaling(1),
+        )
+
+        if no_color_updates is False or requires_recoloring:
+            self._canvas.configure(bg=self._apply_appearance_mode(self._bg_color))
+            border_c = self._apply_appearance_mode(self._border_color)
+            fg_c = self._apply_appearance_mode(self._fg_color)
+
+            self._canvas.itemconfig("border_parts", outline=border_c, fill=border_c)
+            self._canvas.itemconfig("inner_parts", outline=fg_c, fill=fg_c)
+
+            if self._state == tkinter.DISABLED:
+                self._text_label.configure(fg=self._apply_appearance_mode(self._text_color_disabled))
+            else:
+                self._text_label.configure(fg=self._apply_appearance_mode(self._text_color))
+
+            self._text_label.configure(bg=fg_c)
+
+    def configure(self, require_redraw: bool = False, **kwargs):
+        if "border_color" in kwargs:
+            self._border_color = self._check_color_type(kwargs.pop("border_color"))
+            require_redraw = True
+        super().configure(require_redraw=require_redraw, **kwargs)
+
+    def _on_enter(self, event=0):
+        if self._hover is True and self._state == tkinter.NORMAL and len(self._values) > 0:
+            hover_c = self._apply_appearance_mode(self._button_hover_color)
+            self._canvas.itemconfig("inner_parts", outline=hover_c, fill=hover_c)
+            self._text_label.configure(bg=hover_c)
+
+    def _on_leave(self, event=0):
+        fg_c = self._apply_appearance_mode(self._fg_color)
+        self._canvas.itemconfig("inner_parts", outline=fg_c, fill=fg_c)
+        self._text_label.configure(bg=fg_c)

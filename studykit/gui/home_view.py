@@ -42,7 +42,7 @@ from studykit.core.workspace import (
     sort_workspace_nodes,
 )
 from . import theme as T
-from .widgets import AppButton, Divider, bind_auto_wrap
+from .widgets import AppButton, AppOptionMenu, Divider, bind_auto_wrap
 
 _SORT_OPTIONS = {
     "Tên (A → Z)": "name_asc",
@@ -63,6 +63,18 @@ _LIMIT_CHOICES = {
 }
 _CUSTOM_LIMIT_LABEL = "Tùy chỉnh"
 
+_TIME_LIMIT_CHOICES = {
+    "Không giới hạn": None,
+    "5 phút": 5,
+    "10 phút": 10,
+    "15 phút": 15,
+    "30 phút": 30,
+    "45 phút": 45,
+    "60 phút": 60,
+    "90 phút": 90,
+}
+_CUSTOM_TIME_LABEL = "Tùy chỉnh"
+
 
 def parse_question_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[int], Optional[str]]:
     """
@@ -81,6 +93,26 @@ def parse_question_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optio
     val = int(raw)
     if val <= 0:
         return None, "Số lượng câu phải lớn hơn hoặc bằng 1."
+    return val, None
+
+
+def parse_time_limit(raw_text: str, allow_empty: bool = True) -> Tuple[Optional[int], Optional[str]]:
+    """
+    Parse thời gian làm bài (phút) người dùng nhập ở chế độ Tùy chỉnh.
+    Trả về (time_limit_minutes, error_message).
+    """
+    raw = raw_text.strip()
+    if not raw:
+        if allow_empty:
+            return None, None
+        return None, "Vui lòng nhập số phút (>= 1)."
+    if raw.lower() in {"không giới hạn", "khong gioi han", "unlimited", "none"}:
+        return None, None
+    if not raw.isdigit():
+        return None, "Vui lòng nhập số nguyên dương (>= 1 phút)."
+    val = int(raw)
+    if val <= 0:
+        return None, "Thời gian phải lớn hơn hoặc bằng 1 phút."
     return val, None
 
 SAMPLE_MC_MARKDOWN = """# <Tên bộ đề trắc nghiệm>
@@ -135,6 +167,7 @@ class QuizStartRequest:
     shuffle_choices: bool = False
     max_questions: Optional[int] = None
     exam_mode: bool = False
+    time_limit_minutes: Optional[int] = None
 
 
 def _path_key(p: Path) -> str:
@@ -181,6 +214,8 @@ class HomeView(ctk.CTkFrame):
         self._tree_nodes: List[WorkspaceNode] = []
         self._folder_rows: Dict[str, ctk.CTkFrame] = {}
         self._file_rows: Dict[str, ctk.CTkFrame] = {}
+        self._highlighted_folder_key: Optional[str] = None
+        self._highlighted_file_keys: set[str] = set()
         self._search_var = ctk.StringVar(value="")
         self._sort_mode: str = T.load_sort_mode()
 
@@ -378,7 +413,7 @@ class HomeView(ctk.CTkFrame):
         self._sort_var = ctk.StringVar(
             value=_SORT_KEY_TO_LABEL.get(self._sort_mode, "Tên (A → Z)")
         )
-        self._sort_menu = ctk.CTkOptionMenu(
+        self._sort_menu = AppOptionMenu(
             right_tools,
             variable=self._sort_var,
             values=list(_SORT_OPTIONS.keys()),
@@ -619,7 +654,7 @@ class HomeView(ctk.CTkFrame):
         ).grid(row=0, column=0, padx=(0, 10), sticky="w")
 
         self._limit_var = ctk.StringVar(value="50 câu")
-        self._limit_menu = ctk.CTkOptionMenu(
+        self._limit_menu = AppOptionMenu(
             limit_row,
             variable=self._limit_var,
             values=[*list(_LIMIT_CHOICES.keys()), _CUSTOM_LIMIT_LABEL],
@@ -726,6 +761,86 @@ class HomeView(ctk.CTkFrame):
         )
         self._exam_mode_hint.grid(row=2, column=0, pady=(6, 0), sticky="ew")
         bind_auto_wrap(exam_frame, self._exam_mode_hint, horizontal_margin=8)
+
+        # Thời gian làm bài (CHỈ hiển thị khi chọn chế độ Kiểm tra)
+        self._exam_time_frame = ctk.CTkFrame(exam_frame, fg_color="transparent")
+        self._exam_time_frame.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self._exam_time_frame.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            self._exam_time_frame, text="Thời gian:",
+            font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY,
+        ).grid(row=0, column=0, padx=(0, 10), sticky="w")
+
+        self._time_var = ctk.StringVar(value="Không giới hạn")
+        self._time_menu = AppOptionMenu(
+            self._exam_time_frame,
+            variable=self._time_var,
+            values=[*list(_TIME_LIMIT_CHOICES.keys()), _CUSTOM_TIME_LABEL],
+            command=self._on_time_menu_change,
+            fg_color=T.BG_CARD,
+            button_color=T.BTN_NEUTRAL,
+            button_hover_color=T.BG_HOVER,
+            dropdown_fg_color=T.BG_SECONDARY,
+            dropdown_hover_color=T.BG_HOVER,
+            text_color=T.TEXT_PRIMARY,
+            dropdown_text_color=T.TEXT_PRIMARY,
+            font=T.FONT_SMALL,
+            width=136,
+            height=30,
+        )
+        self._time_menu.grid(row=0, column=1, sticky="e")
+
+        self._custom_time_frame = ctk.CTkFrame(self._exam_time_frame, fg_color="transparent")
+        self._custom_time_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self._custom_time_frame.columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            self._custom_time_frame, text="Nhập số phút:",
+            font=T.FONT_CAPTION, text_color=T.TEXT_MUTED,
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+
+        custom_time_wrap = ctk.CTkFrame(self._custom_time_frame, fg_color="transparent")
+        custom_time_wrap.grid(row=0, column=1, sticky="e")
+
+        self._custom_time_var = ctk.StringVar(value="")
+        self._custom_time_entry = ctk.CTkEntry(
+            custom_time_wrap,
+            textvariable=self._custom_time_var,
+            placeholder_text="VD: 20",
+            placeholder_text_color=T.TEXT_PLACEHOLDER,
+            fg_color=T.BG_INPUT,
+            border_color=T.BORDER_DEFAULT,
+            text_color=T.TEXT_PRIMARY,
+            font=T.FONT_SMALL_BOLD,
+            width=74,
+            height=30,
+            justify="center",
+        )
+        self._custom_time_entry.pack(side="left")
+        self._custom_time_var.trace_add("write", lambda *_: self._on_time_text_change())
+
+        ctk.CTkLabel(
+            custom_time_wrap,
+            text="phút",
+            font=T.FONT_SMALL,
+            text_color=T.TEXT_MUTED,
+        ).pack(side="left", padx=(6, 0))
+        self._custom_time_frame.grid_remove()
+
+        self._time_err_lbl = ctk.CTkLabel(
+            self._exam_time_frame,
+            text="",
+            font=T.FONT_CAPTION,
+            text_color=T.TEXT_ERROR,
+            wraplength=180,
+            justify="left",
+            anchor="w",
+        )
+        self._time_err_lbl.grid(row=2, column=0, columnspan=2, pady=(4, 0), sticky="ew")
+        bind_auto_wrap(self._exam_time_frame, self._time_err_lbl, horizontal_margin=12)
+        self._time_err_lbl.grid_remove()
+        self._exam_time_frame.grid_remove()
 
         # Nút Bắt đầu (luôn ghim ở đáy panel phải)
         self._start_btn = ctk.CTkButton(
@@ -950,6 +1065,8 @@ class HomeView(ctk.CTkFrame):
             w.destroy()
         self._folder_rows = {}
         self._file_rows = {}
+        self._highlighted_folder_key = None
+        self._highlighted_file_keys = set()
         self._file_check_vars = {}
 
         query = self._search_var.get().strip()
@@ -1034,6 +1151,8 @@ class HomeView(ctk.CTkFrame):
         row.pack(fill="x", padx=4, pady=3)
         row.columnconfigure(2, weight=1)
         self._folder_rows[key] = row
+        if is_selected:
+            self._highlighted_folder_key = key
 
         icon = ctk.CTkLabel(
             row,
@@ -1086,13 +1205,20 @@ class HomeView(ctk.CTkFrame):
     def _highlight_folder_row(self, folder_path: Path):
         self._selected_folder = folder_path.resolve()
         target_key = _path_key(self._selected_folder)
-        for k, row in self._folder_rows.items():
-            if row.winfo_exists():
+        prev_key = self._highlighted_folder_key
+        if prev_key == target_key:
+            return
+        for k in (prev_key, target_key):
+            if k is None:
+                continue
+            row = self._folder_rows.get(k)
+            if row is not None and row.winfo_exists():
                 active = k == target_key
                 row.configure(
                     fg_color=T.BG_ROW_SELECTED if active else T.BG_FOLDER_ROW,
                     border_color=T.BTN_PRIMARY if active else T.BORDER_SUBTLE,
                 )
+        self._highlighted_folder_key = target_key
 
     def _highlight_file_row(self, file_path: Optional[Path]):
         if self._checked_files:
@@ -1101,13 +1227,16 @@ class HomeView(ctk.CTkFrame):
             active_keys = {_path_key(file_path)}
         else:
             active_keys = set()
-        for k, row in self._file_rows.items():
-            if row.winfo_exists():
+        changed_keys = self._highlighted_file_keys ^ active_keys
+        for k in changed_keys:
+            row = self._file_rows.get(k)
+            if row is not None and row.winfo_exists():
                 active = k in active_keys
                 row.configure(
                     fg_color=T.BG_ROW_SELECTED if active else T.BG_ROW,
                     border_color=T.BTN_PRIMARY if active else T.BORDER_SUBTLE,
                 )
+        self._highlighted_file_keys = active_keys
 
     def _render_file_row(self, node: WorkspaceNode, show_location: bool = False):
         key = _path_key(node.path)
@@ -1138,6 +1267,8 @@ class HomeView(ctk.CTkFrame):
         row.pack(fill="x", padx=4, pady=3)
         row.columnconfigure(2, weight=1)
         self._file_rows[key] = row
+        if is_selected:
+            self._highlighted_file_keys.add(key)
 
         chk_var = ctk.BooleanVar(value=is_checked)
         self._file_check_vars[key] = chk_var
@@ -1678,7 +1809,7 @@ class HomeView(ctk.CTkFrame):
             font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="w",
         ).grid(row=1, column=0, padx=20, pady=(4, 6), sticky="w")
 
-        ctk.CTkOptionMenu(
+        AppOptionMenu(
             dialog,
             variable=chosen_var,
             values=labels,
@@ -2354,17 +2485,34 @@ class HomeView(ctk.CTkFrame):
             if err is None:
                 self._limit_err_lbl.grid_remove()
 
+    def _on_time_menu_change(self, value: str):
+        self._time_err_lbl.grid_remove()
+        if value == _CUSTOM_TIME_LABEL:
+            self._custom_time_frame.grid()
+            self._custom_time_entry.focus()
+        else:
+            self._custom_time_frame.grid_remove()
+
+    def _on_time_text_change(self):
+        if hasattr(self, "_time_err_lbl"):
+            _val, err = parse_time_limit(self._custom_time_var.get(), allow_empty=True)
+            if err is None:
+                self._time_err_lbl.grid_remove()
+
     def _on_exam_mode_change(self, value: str):
         is_exam = value == "Kiểm tra"
         if is_exam:
             self._exam_mode_hint.configure(
                 text="Ẩn đáp án & điểm, chỉ hiển thị sau khi nộp bài."
             )
+            self._exam_time_frame.grid()
             self._start_btn.configure(text="📝  Bắt đầu kiểm tra")
         else:
             self._exam_mode_hint.configure(
                 text="Hiện đáp án và giải thích ngay sau mỗi câu."
             )
+            self._exam_time_frame.grid_remove()
+            self._time_err_lbl.grid_remove()
             self._start_btn.configure(text="▶  Bắt đầu")
 
     def _get_effective_mode(self) -> Optional[QuizMode]:
@@ -2435,7 +2583,24 @@ class HomeView(ctk.CTkFrame):
             else (self._exam_mode_seg.get() == "Kiểm tra")
         )
 
+        time_limit_minutes: Optional[int] = None
+        if is_exam_mode:
+            if self._time_var.get() == _CUSTOM_TIME_LABEL:
+                time_limit_minutes, t_err = parse_time_limit(
+                    self._custom_time_var.get(), allow_empty=False
+                )
+                if t_err is not None:
+                    self._exam_mode_seg.set("Kiểm tra")
+                    self._on_exam_mode_change("Kiểm tra")
+                    self._time_err_lbl.configure(text=t_err)
+                    self._time_err_lbl.grid()
+                    self._custom_time_entry.focus()
+                    return
+            else:
+                time_limit_minutes = _TIME_LIMIT_CHOICES.get(self._time_var.get())
+
         self._limit_err_lbl.grid_remove()
+        self._time_err_lbl.grid_remove()
         if len(checked_paths) > 1:
             req = QuizStartRequest(
                 file_path=None,
@@ -2447,6 +2612,7 @@ class HomeView(ctk.CTkFrame):
                 shuffle_choices=self._shuffle_choices_var.get(),
                 max_questions=max_questions,
                 exam_mode=is_exam_mode,
+                time_limit_minutes=time_limit_minutes,
             )
         else:
             single_path = checked_paths[0] if checked_paths else self._selected_file
@@ -2460,5 +2626,6 @@ class HomeView(ctk.CTkFrame):
                 shuffle_choices=self._shuffle_choices_var.get(),
                 max_questions=max_questions,
                 exam_mode=is_exam_mode,
+                time_limit_minutes=time_limit_minutes,
             )
         self._on_start(req)

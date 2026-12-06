@@ -4,15 +4,21 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import customtkinter as ctk
+
 from studykit.core.models import QuizConfig, QuizMode
 from studykit.core.parser import parse_markdown_text, parse_multiple_testbanks
 from studykit.core.quiz_engine import QuizSession
 from studykit.gui.home_view import (
+    HomeView,
     SAMPLE_ESSAY_MARKDOWN,
     SAMPLE_MC_MARKDOWN,
     parse_question_limit,
+    parse_time_limit,
 )
-from studykit.gui.result_view import _format_mc_value
+from studykit.gui.quiz_view import QuizView
+from studykit.gui.result_view import ResultView, _format_mc_value
+from studykit.gui.widgets import format_duration
 
 
 SAMPLE_QUIZ_MD = """# Đề Triết học mẫu
@@ -108,7 +114,133 @@ Giao thức không kết nối.
         q0 = tb.questions[0]
         self.assertEqual(_format_mc_value("1", q0, include_text=True), "B. Con người và chính trị - đạo đức")
         self.assertEqual(_format_mc_value("1", q0, include_text=False), "B")
+        self.assertEqual(
+            _format_mc_value("0", None, include_text=True, choices=["Phương án X", "Phương án Y"]),
+            "A. Phương án X",
+        )
         self.assertEqual(_format_mc_value("(Chưa trả lời)", q0, include_text=True), "(Chưa trả lời)")
+
+    def test_submit_exam_records_time_only_in_exam_mode(self):
+        tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
+
+        exam_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True, time_limit_minutes=15),
+        )
+        exam_result = exam_session.submit_exam({0: 1}, elapsed_seconds=95, timed_out=False)
+        self.assertEqual(exam_result.elapsed_seconds, 95)
+        self.assertEqual(exam_result.time_limit_seconds, 900)
+        self.assertFalse(exam_result.timed_out)
+        self.assertEqual(
+            exam_session.responses[0].choices,
+            tb.questions[0].choices,
+        )
+
+        practice_session = QuizSession(
+            tb,
+            QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False, time_limit_minutes=15),
+        )
+        practice_session.submit_answer(1)
+        practice_result = practice_session.get_result()
+        self.assertIsNone(practice_result.elapsed_seconds)
+        self.assertIsNone(practice_result.time_limit_seconds)
+        self.assertFalse(practice_result.timed_out)
+
+
+class TestExamTimerHelpers(unittest.TestCase):
+    def test_parse_time_limit_valid(self):
+        self.assertEqual(parse_time_limit(""), (None, None))
+        self.assertEqual(parse_time_limit("Không giới hạn"), (None, None))
+        self.assertEqual(parse_time_limit("15"), (15, None))
+        self.assertEqual(parse_time_limit(" 45 "), (45, None))
+
+    def test_parse_time_limit_invalid(self):
+        for bad in ("0", "-10", "abc", "12.5", "15 phút"):
+            val, err = parse_time_limit(bad, allow_empty=False)
+            self.assertIsNone(val)
+            self.assertIsNotNone(err)
+        val, err = parse_time_limit("", allow_empty=False)
+        self.assertIsNone(val)
+        self.assertIsNotNone(err)
+
+    def test_format_duration(self):
+        self.assertEqual(format_duration(0), "00:00")
+        self.assertEqual(format_duration(65), "01:05")
+        self.assertEqual(format_duration(3661), "01:01:01")
+
+
+class TestExamGuiBehavior(unittest.TestCase):
+    @staticmethod
+    def _collect_label_texts(widget) -> list[str]:
+        texts = []
+        try:
+            text = widget.cget("text")
+            if text:
+                texts.append(str(text))
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            texts.extend(TestExamGuiBehavior._collect_label_texts(child))
+        return texts
+
+    def test_timer_only_in_exam_mode_and_full_review_text(self):
+        root = ctk.CTk()
+        root.withdraw()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                home = HomeView(root, on_start=lambda _req: None, workspace_root=Path(tmp))
+                home.update_idletasks()
+                self.assertEqual(home._exam_time_frame.winfo_manager(), "")
+                home._exam_mode_seg.set("Kiểm tra")
+                home._on_exam_mode_change("Kiểm tra")
+                home.update_idletasks()
+                self.assertEqual(home._exam_time_frame.winfo_manager(), "grid")
+                home._exam_mode_seg.set("Ôn tập")
+                home._on_exam_mode_change("Ôn tập")
+                home.update_idletasks()
+                self.assertEqual(home._exam_time_frame.winfo_manager(), "")
+                home.destroy()
+
+            tb = parse_markdown_text(SAMPLE_QUIZ_MD, max_questions=None)
+
+            # Practice mode: NO timer chip, NO exam time on ResultView, full text in wrong review
+            practice_session = QuizSession(
+                tb,
+                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=False),
+            )
+            practice_quiz = QuizView(root, practice_session, on_finish=lambda _s: None, on_back=lambda: None)
+            self.assertIsNone(practice_quiz._timer_chip)
+            practice_quiz.destroy()
+
+            practice_session.submit_answer(0)  # wrong (A=0, correct B=1)
+            practice_session.submit_answer(1)
+            practice_session.submit_answer(0)
+            practice_res = ResultView(root, practice_session, on_home=lambda: None, on_retry=lambda: None)
+            practice_texts = self._collect_label_texts(practice_res)
+            self.assertIn("A. Tự nhiên và vũ trụ", practice_texts)
+            self.assertIn("B. Con người và chính trị - đạo đức", practice_texts)
+            self.assertFalse(any("Thời gian làm bài" in t for t in practice_texts))
+            practice_res.destroy()
+
+            # Exam mode: HAS timer chip, HAS exam time on ResultView, full text in review
+            exam_session = QuizSession(
+                tb,
+                QuizConfig(mode=QuizMode.MULTIPLE_CHOICE, exam_mode=True, time_limit_minutes=10),
+            )
+            exam_quiz = QuizView(root, exam_session, on_finish=lambda _s: None, on_back=lambda: None)
+            self.assertIsNotNone(exam_quiz._timer_chip)
+            self.assertIn("10:00", exam_quiz._timer_chip.cget("text"))
+            exam_quiz.destroy()
+
+            exam_session.submit_exam({0: 0, 1: 1}, elapsed_seconds=125, timed_out=False)
+            exam_res = ResultView(root, exam_session, on_home=lambda: None, on_retry=lambda: None)
+            exam_texts = self._collect_label_texts(exam_res)
+            self.assertIn("A. Tự nhiên và vũ trụ", exam_texts)
+            self.assertIn("B. Con người và chính trị - đạo đức", exam_texts)
+            self.assertTrue(any("02:05 / 10:00" in t for t in exam_texts))
+            exam_res.destroy()
+        finally:
+            root.destroy()
 
 
 class TestMultiTestBankAndTemplates(unittest.TestCase):

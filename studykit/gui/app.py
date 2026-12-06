@@ -41,6 +41,33 @@ def _install_ctrl_wheel_scroll_guard() -> None:
 _install_ctrl_wheel_scroll_guard()
 
 
+def _install_smooth_draw_guard() -> None:
+    """Ngăn CTkScrollbar/CTkOptionMenu gọi update_idletasks() toàn cục giữa lúc layout/zoom đang chạy."""
+    for cls in (ctk.CTkScrollbar, ctk.CTkOptionMenu):
+        orig = getattr(cls, "_draw", None)
+        if orig is None or getattr(orig, "_smooth_draw_guarded", False):
+            continue
+
+        def _make_guarded(orig_fn):
+            def _guarded_draw(self, *args, **kwargs):
+                canvas = getattr(self, "_canvas", None)
+                if canvas is not None and not getattr(canvas, "_noop_idle_installed", False):
+                    try:
+                        canvas.update_idletasks = lambda: None
+                        canvas._noop_idle_installed = True
+                    except Exception:
+                        pass
+                return orig_fn(self, *args, **kwargs)
+
+            _guarded_draw._smooth_draw_guarded = True
+            return _guarded_draw
+
+        cls._draw = _make_guarded(orig)
+
+
+_install_smooth_draw_guard()
+
+
 def _resolve_app_icon() -> Optional[Path]:
     """Tìm file icon `assets/examkit.ico` khi chạy từ source hoặc file `.exe`."""
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
@@ -86,7 +113,11 @@ class ExamKitApp(ctk.CTk):
         self._last_request: Optional[QuizStartRequest] = None
         self._zoom_scale: float = T.load_zoom_scale()
         self._zoom_toast: Optional[ctk.CTkLabel] = None
+        self._zoom_toast_visible: bool = False
         self._zoom_toast_after_id: Optional[str] = None
+        self._zoom_commit_after_id: Optional[str] = None
+        self._zoom_idle_after_id: Optional[str] = None
+        self._applied_zoom_scale: float = self._zoom_scale
 
         T.init_zoom_fonts(self._zoom_scale)
 
@@ -140,15 +171,61 @@ class ExamKitApp(ctk.CTk):
 
     def set_zoom_scale(self, scale: float, persist: bool = True) -> float:
         normalized = T.clamp_zoom_scale(scale)
-        changed = abs(normalized - self._zoom_scale) >= 1e-6
         self._zoom_scale = normalized
-        if persist:
-            T.save_zoom_scale(normalized)
-        if changed:
-            T.apply_zoom_fonts(normalized)
-            self.after_idle(refresh_all_auto_wraps)
         self._show_zoom_toast()
+
+        if abs(normalized - self._applied_zoom_scale) < 1e-6:
+            if self._zoom_commit_after_id is not None:
+                try:
+                    self.after_cancel(self._zoom_commit_after_id)
+                except Exception:
+                    pass
+                self._zoom_commit_after_id = None
+            return normalized
+
+        if not self.winfo_viewable():
+            self._commit_zoom(persist=persist)
+            return normalized
+
+        if self._zoom_commit_after_id is not None:
+            try:
+                self.after_cancel(self._zoom_commit_after_id)
+            except Exception:
+                pass
+        self._zoom_commit_after_id = self.after(28, lambda p=persist: self._commit_zoom(persist=p))
         return normalized
+
+    def _commit_zoom(self, persist: bool = True) -> None:
+        self._zoom_commit_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        target = self._zoom_scale
+        if abs(target - self._applied_zoom_scale) >= 1e-6:
+            self._applied_zoom_scale = target
+            T.apply_zoom_fonts(target)
+            refresh_all_auto_wraps()
+            if self._zoom_idle_after_id is not None:
+                try:
+                    self.after_cancel(self._zoom_idle_after_id)
+                except Exception:
+                    pass
+            self._zoom_idle_after_id = self.after_idle(refresh_all_auto_wraps)
+        if persist:
+            T.save_zoom_scale(target)
+
+    def destroy(self):
+        for attr in ("_zoom_toast_after_id", "_zoom_commit_after_id", "_zoom_idle_after_id"):
+            after_id = getattr(self, attr, None)
+            if after_id is not None:
+                try:
+                    self.after_cancel(after_id)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        super().destroy()
 
     def zoom_in(self) -> float:
         return self.set_zoom_scale(self._zoom_scale + T.ZOOM_STEP)
@@ -173,8 +250,10 @@ class ExamKitApp(ctk.CTk):
                 pady=6,
             )
         self._zoom_toast.configure(text=f"  🔍  {pct}%  ")
-        self._zoom_toast.place(relx=0.985, rely=0.96, anchor="se")
-        self._zoom_toast.lift()
+        if not self._zoom_toast_visible:
+            self._zoom_toast.place(relx=0.985, rely=0.96, anchor="se")
+            self._zoom_toast.lift()
+            self._zoom_toast_visible = True
 
         if self._zoom_toast_after_id is not None:
             try:
@@ -185,6 +264,7 @@ class ExamKitApp(ctk.CTk):
 
     def _hide_zoom_toast(self) -> None:
         self._zoom_toast_after_id = None
+        self._zoom_toast_visible = False
         if self._zoom_toast is not None and self._zoom_toast.winfo_exists():
             self._zoom_toast.place_forget()
 
@@ -270,6 +350,7 @@ class ExamKitApp(ctk.CTk):
             mode=quiz_mode,
             show_explanation_immediately=not request.exam_mode,
             exam_mode=request.exam_mode,
+            time_limit_minutes=request.time_limit_minutes if request.exam_mode else None,
         )
         session = QuizSession(testbank, config)
 

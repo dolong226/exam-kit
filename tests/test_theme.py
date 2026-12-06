@@ -80,6 +80,35 @@ class TestThemeSettings(unittest.TestCase):
                     missing.append(f"{py_file.name}: T.{attr}")
         self.assertEqual(missing, [])
 
+    def test_smooth_draw_guard_and_zoom_app_behavior(self):
+        import customtkinter as ctk
+        from studykit.gui.app import ExamKitApp
+        from studykit.gui.widgets import ChoiceButton, refresh_all_auto_wraps
+
+        self.assertTrue(getattr(ctk.CTkScrollbar._draw, "_smooth_draw_guarded", False))
+        self.assertTrue(getattr(ctk.CTkOptionMenu._draw, "_smooth_draw_guarded", False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = ExamKitApp(workspace_root=Path(tmp), initial_theme="dark")
+            app.withdraw()
+            try:
+                app.set_zoom_scale(1.2, persist=False)
+                self.assertEqual(app.get_zoom_scale(), 1.2)
+                self.assertEqual(T.FONT_BODY.cget("size"), round(14 * 1.2))
+                # Toast visible flag stays consistent across repeated zoom calls
+                app.set_zoom_scale(1.3, persist=False)
+                self.assertTrue(app._zoom_toast_visible)
+
+                btn = ChoiceButton(app, "A", "Option A", command=lambda: None)
+                btn._on_enter()
+                self.assertTrue(btn._hovered)
+                btn.set_state("selected")
+                self.assertFalse(btn._hovered)
+                btn.destroy()
+                refresh_all_auto_wraps()
+            finally:
+                app.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

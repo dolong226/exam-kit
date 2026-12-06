@@ -278,7 +278,9 @@ def apply_zoom_fonts(scale: float) -> float:
         return clamped
     for font_obj, base_size in _ACTIVE_ZOOM_FONTS.values():
         try:
-            font_obj.configure(size=max(8, round(base_size * clamped)))
+            new_size = max(8, round(base_size * clamped))
+            if font_obj.cget("size") != new_size:
+                font_obj.configure(size=new_size)
         except Exception:
             pass
     return clamped

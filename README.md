@@ -12,6 +12,14 @@ Bộ công cụ học tập hỗ trợ hai chế độ: **trắc nghiệm** và 
 - **Giao diện Sáng / Tối (Light & Dark Mode)**: chuyển đổi trực tiếp ngay trên thanh tiêu đề hoặc màn hình làm bài và tự động ghi nhớ lựa chọn.
 - **Mở nhanh bằng dòng lệnh / kéo thả vào `.exe`**: hỗ trợ `python main.py path/to/de_thi.md`.
 
+## Download (Windows)
+
+Tải bản chạy ngay (chỉ gồm **1 file `ExamKit.exe` duy nhất**, không cần cài Python hay file phụ trợ):
+
+- **Tải trực tiếp**: [ExamKit.exe](https://github.com/dolong226/exam-kit/raw/main/dist/ExamKit.exe) (`dist/ExamKit.exe`)
+
+> Chỉ cần tải `ExamKit.exe` về và mở lên để sử dụng. Khi chạy, ứng dụng tự tạo thư mục `testbanks` cùng cấp để lưu bộ đề của bạn.
+
 ## Installation
 
 ```bash

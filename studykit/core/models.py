@@ -55,6 +55,10 @@ class QuizConfig(BaseModel):
         default=False,
         description="True: Chế độ kiểm tra (không hiện đáp án/điểm trong lúc làm, nộp bài mới chấm)"
     )
+    time_limit_minutes: Optional[int] = Field(
+        default=None,
+        description="Giới hạn thời gian làm bài (phút) cho chế độ kiểm tra; None = không giới hạn"
+    )
 
 
 class UserResponse(BaseModel):
@@ -63,6 +67,10 @@ class UserResponse(BaseModel):
     question_content: str = Field(..., description="Lưu lại nội dung câu hỏi để tiện hiển thị/xuất file")
     user_answer: str = Field(..., description="Câu trả lời của user (Index lựa chọn hoặc text tự luận)")
     correct_answer: str = Field(..., description="Đáp án đúng để đối chiếu")
+    choices: Optional[List[str]] = Field(
+        default=None,
+        description="Danh sách phương án (trắc nghiệm) để hiển thị đầy đủ nội dung khi review"
+    )
     is_correct: bool = Field(..., description="Đúng hay Sai")
     explanation: Optional[str] = Field(default=None, description="Giải thích đi kèm của câu hỏi đó")
     ai_feedback: Optional[str] = Field(
@@ -82,4 +90,16 @@ class QuizResult(BaseModel):
     wrong_responses: List[UserResponse] = Field(
         default_factory=list, 
         description="Danh sách các câu làm sai (dùng để xuất file CLI hoặc hiển thị lên GUI)"
+    )
+    elapsed_seconds: Optional[int] = Field(
+        default=None,
+        description="Thời gian làm bài thực tế (giây), chỉ ghi nhận ở chế độ kiểm tra"
+    )
+    time_limit_seconds: Optional[int] = Field(
+        default=None,
+        description="Giới hạn thời gian (giây) nếu có, chỉ ghi nhận ở chế độ kiểm tra"
+    )
+    timed_out: bool = Field(
+        default=False,
+        description="True nếu hết giờ kiểm tra và hệ thống tự động nộp bài"
     )

@@ -14,6 +14,8 @@ class QuizSession:
         ]
         self.current_index = 0
         self.responses: List[UserResponse] = []
+        self.elapsed_seconds: Optional[int] = None
+        self.timed_out: bool = False
 
     def get_next_question(self) -> Optional[Question]:
         """Lấy câu hỏi tiếp theo để hiển thị. Trả về None nếu đã hết bộ đề."""
@@ -54,6 +56,7 @@ class QuizSession:
             question_content=current_q.content,
             user_answer=user_answer_str,
             correct_answer=str(current_q.correct_answer),
+            choices=list(current_q.choices) if current_q.choices else None,
             is_correct=is_correct,
             explanation=current_q.explanation
         )
@@ -62,10 +65,17 @@ class QuizSession:
         self.current_index += 1  # Tịnh tiến sang câu hỏi tiếp theo
         return response
 
-    def submit_exam(self, answers: Dict[int, Union[int, str, None]]) -> QuizResult:
+    def submit_exam(
+        self,
+        answers: Dict[int, Union[int, str, None]],
+        elapsed_seconds: Optional[int] = None,
+        timed_out: bool = False,
+    ) -> QuizResult:
         """Chấm toàn bộ câu hỏi của bài kiểm tra theo map {question_index: answer}."""
         self.current_index = 0
         self.responses = []
+        self.elapsed_seconds = max(0, int(elapsed_seconds)) if elapsed_seconds is not None else None
+        self.timed_out = bool(timed_out)
         for idx in range(len(self.questions)):
             self.submit_answer(answers.get(idx))
         return self.get_result()
@@ -75,10 +85,25 @@ class QuizSession:
         total = len(self.questions)
         correct_count = sum(1 for r in self.responses if r.is_correct)
         wrong_responses = [r for r in self.responses if not r.is_correct]
-        
+        if self.config.exam_mode:
+            time_limit_seconds = (
+                self.config.time_limit_minutes * 60
+                if self.config.time_limit_minutes
+                else None
+            )
+            elapsed_seconds = self.elapsed_seconds
+            timed_out = self.timed_out
+        else:
+            time_limit_seconds = None
+            elapsed_seconds = None
+            timed_out = False
+
         return QuizResult(
             total_questions=total,
             correct_count=correct_count,
             score_string=f"{correct_count}/{total}",
-            wrong_responses=wrong_responses
+            wrong_responses=wrong_responses,
+            elapsed_seconds=elapsed_seconds,
+            time_limit_seconds=time_limit_seconds,
+            timed_out=timed_out,
         )

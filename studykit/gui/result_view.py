@@ -10,20 +10,26 @@ from typing import Callable, Dict, List, Optional
 from studykit.core.models import Question, QuizMode, QuizResult, UserResponse
 from studykit.core.quiz_engine import QuizSession
 from . import theme as T
-from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, bind_auto_wrap
+from .widgets import AppButton, Card, SectionLabel, BodyLabel, Divider, bind_auto_wrap, format_duration
 
 CHOICE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"]
 
 
-def _format_mc_value(raw_val: str, question: Optional[Question] = None, include_text: bool = True) -> str:
+def _format_mc_value(
+    raw_val: str,
+    question: Optional[Question] = None,
+    include_text: bool = True,
+    choices: Optional[List[str]] = None,
+) -> str:
     """Chuyển index lựa chọn ('0', '1'...) thành 'A' hoặc 'A. Nội dung phương án'."""
     if raw_val == "(Chưa trả lời)":
         return raw_val
     try:
         idx = int(raw_val)
         letter = CHOICE_LETTERS[idx] if 0 <= idx < len(CHOICE_LETTERS) else str(idx)
-        if include_text and question is not None and question.choices and 0 <= idx < len(question.choices):
-            return f"{letter}. {question.choices[idx]}"
+        opts = choices if choices is not None else (question.choices if question is not None else None)
+        if include_text and opts and 0 <= idx < len(opts):
+            return f"{letter}. {opts[idx]}"
         return letter
     except (ValueError, TypeError):
         return raw_val
@@ -203,6 +209,19 @@ class ResultView(ctk.CTkFrame):
             font=T.FONT_SMALL,
             text_color=T.TEXT_SECONDARY,
         ).grid(row=2, column=0, sticky="w")
+
+        if self._exam_mode and r.elapsed_seconds is not None:
+            time_text = f"⏱  Thời gian làm bài: {format_duration(r.elapsed_seconds)}"
+            if r.time_limit_seconds is not None:
+                time_text += f" / {format_duration(r.time_limit_seconds)}"
+            if r.timed_out:
+                time_text += "  ·  Hết giờ (tự động nộp bài)"
+            ctk.CTkLabel(
+                left,
+                text=time_text,
+                font=T.FONT_SMALL_BOLD if r.timed_out else T.FONT_SMALL,
+                text_color=T.TEXT_WARNING if r.timed_out else T.TEXT_SECONDARY,
+            ).grid(row=3, column=0, sticky="w", pady=(6, 0))
 
         # Cột phải: thống kê ô nhỏ
         right = ctk.CTkFrame(card, fg_color="transparent")
@@ -416,27 +435,32 @@ class ResultView(ctk.CTkFrame):
         ans_frame.columnconfigure(1, weight=1)
 
         if is_mc:
-            user_display = _format_mc_value(resp.user_answer, question, include_text=False)
-            correct_display = _format_mc_value(resp.correct_answer, question, include_text=False)
+            choices = resp.choices if resp.choices is not None else (question.choices if question else None)
+            user_display = _format_mc_value(resp.user_answer, question, include_text=True, choices=choices)
+            correct_display = _format_mc_value(resp.correct_answer, question, include_text=True, choices=choices)
             user_color = T.TEXT_SUCCESS if resp.is_correct else (
                 T.TEXT_WARNING if resp.user_answer == "(Chưa trả lời)" else T.TEXT_ERROR
             )
-            ans_frame.columnconfigure(1, weight=1)
-            ans_frame.columnconfigure(3, weight=1)
 
             ctk.CTkLabel(
-                ans_frame, text="Bạn chọn:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY
-            ).grid(row=0, column=0, padx=(0, 6), sticky="w")
-            ctk.CTkLabel(
-                ans_frame, text=user_display, font=T.FONT_BODY_BOLD, text_color=user_color
-            ).grid(row=0, column=1, sticky="w")
+                ans_frame, text="Bạn chọn:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
+            ).grid(row=0, column=0, padx=(0, 8), pady=(0, 4), sticky="nw")
+            user_lbl = ctk.CTkLabel(
+                ans_frame, text=user_display, font=T.FONT_BODY_BOLD, text_color=user_color,
+                wraplength=300, justify="left", anchor="w",
+            )
+            user_lbl.grid(row=0, column=1, pady=(0, 4), sticky="ew")
+            bind_auto_wrap(card, user_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
 
             ctk.CTkLabel(
-                ans_frame, text="Đáp án đúng:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY
-            ).grid(row=0, column=2, padx=(24, 6), sticky="w")
-            ctk.CTkLabel(
-                ans_frame, text=correct_display, font=T.FONT_BODY_BOLD, text_color=T.TEXT_SUCCESS
-            ).grid(row=0, column=3, sticky="w")
+                ans_frame, text="Đáp án đúng:", font=T.FONT_SMALL, text_color=T.TEXT_SECONDARY, anchor="nw"
+            ).grid(row=1, column=0, padx=(0, 8), sticky="nw")
+            correct_lbl = ctk.CTkLabel(
+                ans_frame, text=correct_display, font=T.FONT_BODY_BOLD, text_color=T.TEXT_SUCCESS,
+                wraplength=300, justify="left", anchor="w",
+            )
+            correct_lbl.grid(row=1, column=1, sticky="ew")
+            bind_auto_wrap(card, correct_lbl, horizontal_margin=T.PADDING_INNER * 2 + 120)
         else:
             user_display = resp.user_answer
             correct_display = resp.correct_answer

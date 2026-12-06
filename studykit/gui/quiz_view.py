@@ -8,6 +8,7 @@ Fixes so với bản cũ:
 - Essay mode: luôn submit sau khi xem đáp án để engine tịnh tiến index đúng
 """
 
+import time
 import customtkinter as ctk
 from typing import Callable, Dict, List, Optional, Union
 
@@ -17,7 +18,7 @@ from . import theme as T
 from .widgets import (
     AppButton, Card, SectionLabel, BodyLabel,
     ProgressBar, ScoreChip, ExplanationBox, ChoiceButton, Divider,
-    bind_auto_wrap,
+    bind_auto_wrap, format_duration,
 )
 
 CHOICE_LETTERS = ["A", "B", "C", "D", "E", "F", "G", "H"]
@@ -42,6 +43,18 @@ class QuizView(ctk.CTkFrame):
         self._exam_answers: Dict[int, Union[int, str]] = {}
         self._essay_textbox: Optional[ctk.CTkTextbox] = None
 
+        self._time_limit_seconds: Optional[int] = (
+            session.config.time_limit_minutes * 60
+            if (self._exam_mode and session.config.time_limit_minutes)
+            else None
+        )
+        self._start_monotonic: Optional[float] = time.monotonic() if self._exam_mode else None
+        self._elapsed_seconds: int = 0
+        self._timer_after_id: Optional[str] = None
+        self._exam_submitted: bool = False
+        self._active_dialog: Optional[ctk.CTkToplevel] = None
+        self._timer_chip: Optional[ctk.CTkLabel] = None
+
         self._current_q: Optional[Question] = None
         self._answered = False
         self._answer_revealed = False
@@ -57,6 +70,11 @@ class QuizView(ctk.CTkFrame):
         self._build_body()
         self._build_bottombar()
         self._load_current_question()
+
+        if self._exam_mode:
+            self.bind("<Destroy>", lambda e: self._stop_timer() if e.widget is self else None, add="+")
+            self._update_timer_display()
+            self._timer_after_id = self.after(250, self._tick_timer)
 
     # ── Build UI ─────────────────────────────────────────────────────────────
 
@@ -75,8 +93,22 @@ class QuizView(ctk.CTkFrame):
         )
         self._progress_label.grid(row=0, column=1, pady=10)
 
+        next_col = 2
+        if self._exam_mode:
+            self._timer_chip = ctk.CTkLabel(
+                bar,
+                text="",
+                font=T.FONT_SMALL_BOLD,
+                text_color=T.TEXT_PRIMARY,
+                fg_color=T.BG_CARD,
+                corner_radius=6,
+            )
+            self._timer_chip.grid(row=0, column=next_col, padx=(12, 0), pady=10)
+            next_col += 1
+
         self._score_chip = ScoreChip(bar, "0/0")
-        self._score_chip.grid(row=0, column=2, padx=(12, 6), pady=10)
+        self._score_chip.grid(row=0, column=next_col, padx=(8 if self._exam_mode else 12, 6), pady=10)
+        next_col += 1
 
         self._theme_btn = ctk.CTkButton(
             bar,
@@ -92,7 +124,7 @@ class QuizView(ctk.CTkFrame):
             height=T.BTN_HEIGHT_SM,
             corner_radius=T.BTN_CORNER,
         )
-        self._theme_btn.grid(row=0, column=3, padx=(0, 12), pady=10)
+        self._theme_btn.grid(row=0, column=next_col, padx=(0, 12), pady=10)
 
     def _theme_btn_label(self, mode: Optional[str] = None) -> str:
         cur = mode or (
@@ -109,6 +141,65 @@ class QuizView(ctk.CTkFrame):
 
     def on_theme_changed(self, mode: str):
         self._theme_btn.configure(text=self._theme_btn_label(mode))
+
+    # ── Bộ đếm thời gian (chỉ ở chế độ Kiểm tra) ────────────────────────────
+
+    def _stop_timer(self):
+        if self._timer_after_id is not None:
+            try:
+                self.after_cancel(self._timer_after_id)
+            except Exception:
+                pass
+            self._timer_after_id = None
+
+    def _close_active_dialog(self):
+        if self._active_dialog is not None:
+            try:
+                if self._active_dialog.winfo_exists():
+                    self._active_dialog.destroy()
+            except Exception:
+                pass
+            self._active_dialog = None
+
+    def _update_timer_display(self):
+        if not self._exam_mode or self._timer_chip is None or not self._timer_chip.winfo_exists():
+            return
+        if self._start_monotonic is not None:
+            self._elapsed_seconds = max(0, int(time.monotonic() - self._start_monotonic))
+
+        if self._time_limit_seconds is not None:
+            remaining = max(0, self._time_limit_seconds - self._elapsed_seconds)
+            if remaining <= 60:
+                color = T.TEXT_ERROR
+            elif remaining <= 300 and self._time_limit_seconds > 300:
+                color = T.TEXT_WARNING
+            else:
+                color = T.TEXT_PRIMARY
+            self._timer_chip.configure(
+                text=f"  ⏱  {format_duration(remaining)}  ",
+                text_color=color,
+            )
+        else:
+            self._timer_chip.configure(
+                text=f"  ⏱  {format_duration(self._elapsed_seconds)}  ",
+                text_color=T.TEXT_PRIMARY,
+            )
+
+    def _tick_timer(self):
+        if not self._exam_mode or self._exam_submitted:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+
+        self._update_timer_display()
+        if self._time_limit_seconds is not None and self._elapsed_seconds >= self._time_limit_seconds:
+            self._submit_exam(timed_out=True)
+            return
+
+        self._timer_after_id = self.after(250, self._tick_timer)
 
     def _build_body(self):
         self._body = ctk.CTkScrollableFrame(
@@ -525,6 +616,7 @@ class QuizView(ctk.CTkFrame):
             )
 
         dialog = ctk.CTkToplevel(self)
+        self._active_dialog = dialog
         dialog.title("Xác nhận nộp bài")
         dialog.geometry("380x170")
         dialog.resizable(False, False)
@@ -553,16 +645,36 @@ class QuizView(ctk.CTkFrame):
             style="primary", width=130, height=T.BTN_HEIGHT_SM,
         ).grid(row=0, column=1, padx=8)
 
-    def _submit_exam(self):
-        self._session.submit_exam(self._exam_answers)
+    def _submit_exam(self, timed_out: bool = False):
+        if self._exam_submitted:
+            return
+        self._exam_submitted = True
+        self._stop_timer()
+        self._close_active_dialog()
+        self._save_current_essay_draft()
+
+        if self._start_monotonic is not None:
+            elapsed = max(0, int(time.monotonic() - self._start_monotonic))
+        else:
+            elapsed = self._elapsed_seconds
+        if timed_out and self._time_limit_seconds is not None:
+            elapsed = self._time_limit_seconds
+
+        self._session.submit_exam(
+            self._exam_answers,
+            elapsed_seconds=elapsed,
+            timed_out=timed_out,
+        )
         self._finish()
 
     def _finish(self):
+        self._stop_timer()
         self._progress_bar.set(1.0)
         self._on_finish(self._session)
 
     def _confirm_back(self):
         dialog = ctk.CTkToplevel(self)
+        self._active_dialog = dialog
         dialog.title("Xác nhận thoát")
         dialog.geometry("340x160")
         dialog.resizable(False, False)
@@ -586,6 +698,6 @@ class QuizView(ctk.CTkFrame):
 
         AppButton(
             btn_frame, text="Thoát",
-            command=lambda: (dialog.destroy(), self._on_back()),
+            command=lambda: (dialog.destroy(), self._stop_timer(), self._on_back()),
             style="danger", width=130, height=T.BTN_HEIGHT_SM,
         ).grid(row=0, column=1, padx=8)
