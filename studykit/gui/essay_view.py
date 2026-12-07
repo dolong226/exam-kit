@@ -31,6 +31,7 @@ from .widgets import (
     PrimaryButton,
     QuestionMiniMap,
     SecondaryButton,
+    equalize_buttons,
 )
 
 _GRADE_META = {
@@ -291,7 +292,7 @@ class EssayView(QWidget):
     def _confirm_back(self) -> None:
         dlg = QDialog(self)
         dlg.setWindowTitle("Xác nhận thoát")
-        dlg.setFixedWidth(380)
+        dlg.setMinimumWidth(380)
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(24, 22, 24, 20)
         lay.setSpacing(14)
@@ -303,11 +304,12 @@ class EssayView(QWidget):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        c_btn = SecondaryButton("Tiếp tục làm", parent=dlg, compact=True)
+        c_btn = SecondaryButton("Tiếp tục làm", parent=dlg)
         c_btn.clicked.connect(dlg.reject)
         btns.addWidget(c_btn)
         e_btn = PrimaryButton("Thoát", parent=dlg, danger=True)
         e_btn.clicked.connect(lambda: (dlg.accept(), self._on_back()))
         btns.addWidget(e_btn)
+        equalize_buttons(c_btn, e_btn)
         lay.addLayout(btns)
         dlg.exec()

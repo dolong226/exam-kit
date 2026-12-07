@@ -60,6 +60,7 @@ from .widgets import (
     Segmented,
     Switch,
     ThemedComboBox,
+    WrappingLabel,
     repolish,
 )
 
@@ -585,24 +586,17 @@ class HomeView(QWidget):
         sel_micro.setObjectName("MicroLabel")
         sel_lay.addWidget(sel_micro)
 
-        self._selected_title_lbl = QLabel("— Chưa chọn đề —", self._selected_card)
-        self._selected_title_lbl.setObjectName("BodyLabel")
-        self._selected_title_lbl.setStyleSheet("font-size: 16px; font-weight: 700; padding: 2px 0;")
-        self._selected_title_lbl.setWordWrap(True)
-        self._selected_title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self._selected_title_lbl = WrappingLabel("— Chưa chọn đề —", self._selected_card)
+        self._selected_title_lbl.setObjectName("SelectedTitle")
         sel_lay.addWidget(self._selected_title_lbl)
 
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(8)
-        self._selected_sub_lbl = QLabel("Chọn 1 file .md để bắt đầu", self._selected_card)
+        self._selected_sub_lbl = WrappingLabel("Chọn 1 file .md để bắt đầu", self._selected_card)
         self._selected_sub_lbl.setObjectName("MutedLabel")
-        self._selected_sub_lbl.setWordWrap(True)
-        meta_row.addWidget(self._selected_sub_lbl, 1)
+        sel_lay.addWidget(self._selected_sub_lbl)
 
         self._mode_chip = Badge("", variant="primary", parent=self._selected_card)
         self._mode_chip.hide()
-        meta_row.addWidget(self._mode_chip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        sel_lay.addLayout(meta_row)
+        sel_lay.addWidget(self._mode_chip, 0, Qt.AlignmentFlag.AlignLeft)
 
         self._clear_multi_btn = QPushButton("✕ Bỏ chọn nhiều bộ đề", self._selected_card)
         self._clear_multi_btn.setObjectName("LinkButton")
@@ -611,9 +605,8 @@ class HomeView(QWidget):
         self._clear_multi_btn.hide()
         sel_lay.addWidget(self._clear_multi_btn, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self._error_lbl = QLabel("", self._selected_card)
+        self._error_lbl = WrappingLabel("", self._selected_card)
         self._error_lbl.setObjectName("ErrorLabel")
-        self._error_lbl.setWordWrap(True)
         self._error_lbl.hide()
         sel_lay.addWidget(self._error_lbl)
 
@@ -662,7 +655,8 @@ class HomeView(QWidget):
         limit_row.addWidget(limit_lbl, 1)
 
         self._limit_combo = ThemedComboBox(scroll_host)
-        self._limit_combo.setFixedSize(128, 30)
+        self._limit_combo.setFixedWidth(128)
+        self._limit_combo.setMinimumHeight(30)
         self._limit_combo.addItems([*list(_LIMIT_CHOICES.keys()), _CUSTOM_LIMIT_LABEL])
         self._limit_combo.setCurrentText("50 câu")
         self._limit_combo.currentTextChanged.connect(self._on_limit_menu_change)
@@ -682,7 +676,8 @@ class HomeView(QWidget):
         self._custom_limit_entry.setObjectName("TextInput")
         self._custom_limit_entry.setPlaceholderText("VD: 15")
         self._custom_limit_entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._custom_limit_entry.setFixedSize(72, 30)
+        self._custom_limit_entry.setFixedWidth(72)
+        self._custom_limit_entry.setMinimumHeight(30)
         self._custom_limit_entry.textChanged.connect(self._on_limit_text_change)
         cl_lay.addWidget(self._custom_limit_entry)
 
@@ -692,9 +687,8 @@ class HomeView(QWidget):
         self._custom_limit_wrap.hide()
         outer.addWidget(self._custom_limit_wrap)
 
-        self._limit_err_lbl = QLabel("", scroll_host)
+        self._limit_err_lbl = WrappingLabel("", scroll_host)
         self._limit_err_lbl.setObjectName("ErrorLabel")
-        self._limit_err_lbl.setWordWrap(True)
         self._limit_err_lbl.hide()
         outer.addWidget(self._limit_err_lbl)
 
@@ -711,12 +705,11 @@ class HomeView(QWidget):
         )
         outer.addWidget(self._exam_mode_seg)
 
-        self._exam_mode_hint = QLabel(
+        self._exam_mode_hint = WrappingLabel(
             "Ẩn đáp án & điểm, chỉ hiển thị sau khi nộp",
             scroll_host,
         )
         self._exam_mode_hint.setObjectName("MutedLabel")
-        self._exam_mode_hint.setWordWrap(True)
         self._exam_mode_hint.hide()
         outer.addWidget(self._exam_mode_hint)
 
@@ -732,7 +725,8 @@ class HomeView(QWidget):
         t_row.addWidget(t_lbl, 1)
 
         self._time_combo = ThemedComboBox(self._exam_time_wrap)
-        self._time_combo.setFixedSize(128, 30)
+        self._time_combo.setFixedWidth(128)
+        self._time_combo.setMinimumHeight(30)
         self._time_combo.addItems([*list(_TIME_LIMIT_CHOICES.keys()), _CUSTOM_TIME_LABEL])
         self._time_combo.setCurrentText("Không giới hạn")
         self._time_combo.currentTextChanged.connect(self._on_time_menu_change)
@@ -751,7 +745,8 @@ class HomeView(QWidget):
         self._custom_time_entry.setObjectName("TextInput")
         self._custom_time_entry.setPlaceholderText("VD: 30")
         self._custom_time_entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._custom_time_entry.setFixedSize(72, 30)
+        self._custom_time_entry.setFixedWidth(72)
+        self._custom_time_entry.setMinimumHeight(30)
         self._custom_time_entry.textChanged.connect(self._on_time_text_change)
         ct_lay.addWidget(self._custom_time_entry)
 
@@ -761,9 +756,8 @@ class HomeView(QWidget):
         self._custom_time_wrap.hide()
         et_lay.addWidget(self._custom_time_wrap)
 
-        self._time_err_lbl = QLabel("", self._exam_time_wrap)
+        self._time_err_lbl = WrappingLabel("", self._exam_time_wrap)
         self._time_err_lbl.setObjectName("ErrorLabel")
-        self._time_err_lbl.setWordWrap(True)
         self._time_err_lbl.hide()
         et_lay.addWidget(self._time_err_lbl)
 

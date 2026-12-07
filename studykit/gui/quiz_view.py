@@ -36,6 +36,7 @@ from .widgets import (
     PrimaryButton,
     QuestionMiniMap,
     SecondaryButton,
+    equalize_buttons,
     format_duration,
 )
 
@@ -828,13 +829,14 @@ class QuizView(QWidget):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        cont_btn = SecondaryButton("Làm tiếp", parent=dlg, compact=True)
+        cont_btn = SecondaryButton("Làm tiếp", parent=dlg)
         cont_btn.clicked.connect(dlg.reject)
         btns.addWidget(cont_btn)
 
         sub_btn = PrimaryButton("Nộp bài", parent=dlg, icon_name="check", danger=True)
         sub_btn.clicked.connect(lambda: (dlg.accept(), self._submit_exam()))
         btns.addWidget(sub_btn)
+        equalize_buttons(cont_btn, sub_btn)
         lay.addLayout(btns)
 
         dlg.exec()
@@ -876,7 +878,7 @@ class QuizView(QWidget):
         dlg = QDialog(self)
         self._active_dialog = dlg
         dlg.setWindowTitle("Xác nhận thoát")
-        dlg.setFixedWidth(380)
+        dlg.setMinimumWidth(380)
 
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(24, 22, 24, 20)
@@ -893,13 +895,14 @@ class QuizView(QWidget):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        cont_btn = SecondaryButton("Tiếp tục làm", parent=dlg, compact=True)
+        cont_btn = SecondaryButton("Tiếp tục làm", parent=dlg)
         cont_btn.clicked.connect(dlg.reject)
         btns.addWidget(cont_btn)
 
         exit_btn = PrimaryButton("Thoát", parent=dlg, danger=True)
         exit_btn.clicked.connect(lambda: (dlg.accept(), self._stop_timer(), self._on_back()))
         btns.addWidget(exit_btn)
+        equalize_buttons(cont_btn, exit_btn)
         lay.addLayout(btns)
 
         dlg.exec()

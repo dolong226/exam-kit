@@ -136,6 +136,48 @@ class TestThemeSettings(unittest.TestCase):
                 app_win.close()
                 app_win.deleteLater()
 
+    def test_multi_select_config_panel_no_clipping_on_zoom(self):
+        app = _get_qapp()
+        from PySide6.QtWidgets import QScrollArea
+        from studykit.gui.app import ExamKitApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            f1 = root / "PLDC1.md"
+            f2 = root / "PLDC_pdf_Phenikaa_Chuong1.md"
+            f1.write_text("# PLDC 1\n\n**Câu 1.** Test?\n\nA. 1\nB. 2\n\n**Đáp án: A**\n", encoding="utf-8")
+            f2.write_text("# PLDC 2\n\n**Câu 1.** Test?\n\nA. 1\nB. 2\n\n**Đáp án: A**\n", encoding="utf-8")
+
+            app_win = ExamKitApp(workspace_root=root, initial_theme="light")
+            try:
+                app_win.show()
+                hv = app_win._current_view
+                hv._checked_files = {
+                    str(f1.resolve()).lower(): f1,
+                    str(f2.resolve()).lower(): f2,
+                }
+                hv._sync_multi_selection_card()
+
+                scroll = hv._config_card.findChild(QScrollArea)
+                self.assertIsNotNone(scroll)
+                host = scroll.widget()
+
+                for zoom in (1.0, 1.2, 1.4, 1.6):
+                    app_win.set_zoom_scale(zoom, persist=False)
+                    app.processEvents()
+                    vw = scroll.viewport().width()
+                    self.assertLessEqual(host.width(), vw, f"host clipped at zoom={zoom}")
+                    self.assertLessEqual(hv._selected_card.width(), vw, f"selected card clipped at zoom={zoom}")
+                    self.assertLessEqual(
+                        hv._mode_chip.geometry().right(),
+                        hv._selected_card.rect().right(),
+                        f"mode chip clipped at zoom={zoom}",
+                    )
+                    self.assertGreater(hv._selected_sub_lbl.height(), 0)
+            finally:
+                app_win.close()
+                app_win.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

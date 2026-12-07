@@ -534,6 +534,13 @@ QLabel#BodyLabel {{
     font-size: {fs_base}px;
 }}
 
+QLabel#SelectedTitle {{
+    color: {t['ink']};
+    font-size: {fs_lg}px;
+    font-weight: 700;
+    padding: 2px 0;
+}}
+
 QLabel#QuestionText {{
     color: {t['ink']};
     font-size: {fs_q}px;

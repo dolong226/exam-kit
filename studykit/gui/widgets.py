@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen
+from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QAbstractButton,
     QComboBox,
@@ -44,6 +44,18 @@ def repolish(widget: QWidget) -> None:
         style.unpolish(widget)
         style.polish(widget)
     widget.update()
+
+
+def equalize_buttons(*buttons: QPushButton) -> None:
+    """Đặt cùng kích thước (rộng x cao) để các nút cạnh nhau đồng đều."""
+    if not buttons:
+        return
+    for btn in buttons:
+        btn.ensurePolished()
+    target_w = max(btn.sizeHint().width() for btn in buttons)
+    target_h = max(btn.sizeHint().height() for btn in buttons)
+    for btn in buttons:
+        btn.setFixedSize(target_w, target_h)
 
 
 def apply_card_shadow(widget: QWidget, blur: int = 26, offset_y: int = 4) -> QGraphicsDropShadowEffect:
@@ -751,3 +763,83 @@ class Divider(QFrame):
     def refresh_theme(self) -> None:
         t = T.get_tokens()
         self.setStyleSheet(f"background-color: {t['line']}; border: none;")
+
+
+class WrappingLabel(QLabel):
+    """QLabel tự xuống dòng cả trong chuỗi dài không khoảng trắng mà không kéo giãn layout cha."""
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.updateGeometry()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+            QEvent.Type.ContentsRectChange,
+            QEvent.Type.LayoutDirectionChange,
+        ):
+            self.updateGeometry()
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def _content_offsets(self) -> tuple[int, int]:
+        self.ensurePolished()
+        cr = self.contentsRect()
+        if cr.isValid() and self.width() > 0:
+            pad_x = max(0, self.width() - cr.width())
+            pad_y = max(0, self.height() - cr.height())
+            return pad_x, pad_y
+        m = self.contentsMargins()
+        return m.left() + m.right(), m.top() + m.bottom()
+
+    def _build_text_layout(self, avail_width: int) -> tuple[QTextLayout, int]:
+        self.ensurePolished()
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        opt.setAlignment(self.alignment())
+        text = self.text().replace("\n", "\u2028")
+        tl = QTextLayout(text, self.font())
+        tl.setTextOption(opt)
+        tl.beginLayout()
+        y = 0.0
+        w = max(1, avail_width)
+        while True:
+            line = tl.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(w)
+            line.setPosition(QPointF(0.0, y))
+            y += line.height()
+        tl.endLayout()
+        min_h = self.fontMetrics().height()
+        return tl, max(min_h, int(round(y)))
+
+    def heightForWidth(self, width: int) -> int:
+        pad_x, pad_y = self._content_offsets()
+        _, text_h = self._build_text_layout(max(1, width - pad_x))
+        return text_h + pad_y
+
+    def sizeHint(self) -> QSize:
+        w = self.width() if self.width() > 0 else 240
+        return QSize(w, self.heightForWidth(w))
+
+    def minimumSizeHint(self) -> QSize:
+        _pad_x, pad_y = self._content_offsets()
+        return QSize(0, self.fontMetrics().height() + pad_y)
+
+    def paintEvent(self, _event) -> None:
+        cr = self.contentsRect()
+        if cr.width() <= 0 or cr.height() <= 0:
+            return
+        tl, _ = self._build_text_layout(cr.width())
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        tl.draw(p, QPointF(float(cr.left()), float(cr.top())))

@@ -26,8 +26,16 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Testbank data inside dist
-dist/testbank/
-dist/testbanks/
+# PyInstaller build cache & extra dist files (giữ lại dist/ExamKit.exe để tải trực tiếp)
+build/
+dist/*
+!dist/ExamKit.exe
 testbanks/
 testbank/
+
+# App outputs, packaging & local env
+outputs/
+*.egg-info/
+.env
+.env.*
+*.log
